@@ -118,7 +118,9 @@ async function run() {
     { tier: '1', file: 'html_hydration.test.js' },
     { tier: '1', file: 'plugin_creation_and_metadata.test.js' },
     { tier: '1', file: 'app_update.test.js' },
-    { tier: '1', file: 'connected_folders_and_storage.test.js' }
+    { tier: '1', file: 'connected_folders_and_storage.test.js' },
+    { tier: '1', file: 'state_sync_and_paths.test.js' },
+    { tier: '1', file: 'multi_env_and_shared_core.test.js' }
   ];
 
   const targetFiles = suiteFiles.filter((s) => {

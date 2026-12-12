@@ -1,20 +1,80 @@
 <!DOCTYPE html>
-<html lang="{{lang}}" style="background-color: #1e1e2e; color-scheme: dark;">
+<html lang="{{lang}}">
 <head>
   <meta charset="UTF-8">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="dark light">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <style>
     html, body {
-      background-color: #1e1e2e !important;
-      color: #f8fafc;
+      background-color: var(--app-bg, var(--vscode-editor-background, #1e1e2e));
+      color: var(--text-main, #f8fafc);
     }
   </style>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
   <!-- INJECT_STYLE -->
 </head>
 <body>
-  <div class="container">
+  <div class="app-shell" id="app-shell">
+    <!-- Desktop-Only Collapsible Left Environment Switcher Rail (Default: Collapsed) -->
+    <aside class="env-sidebar-rail collapsed" id="env-sidebar-rail" style="display: none;" aria-label="{{envRailHeaderEsc}}">
+      <div class="env-rail-top">
+        <div class="env-rail-brand-row">
+          <span class="env-rail-header-text">{{envRailHeader}}</span>
+          <button type="button" class="env-rail-toggle-btn" id="btn-env-rail-toggle" onclick="toggleEnvRailCollapsed()" aria-label="{{envExpandBtnEsc}}" data-rail-tip="{{envExpandBtnEsc}}">
+            <svg class="env-rail-chevron-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="13 17 18 12 13 7"></polyline>
+              <polyline points="6 17 11 12 6 7"></polyline>
+            </svg>
+          </button>
+        </div>
+
+        <nav class="env-rail-nav" role="tablist" aria-orientation="vertical">
+          <button type="button" role="tab" aria-selected="true" class="env-rail-item active" id="env-btn-desktop" data-env="desktop" onclick="switchEnvironmentTarget('desktop')" data-rail-tip="{{envTargetDesktopEsc}} — {{envTargetDesktopDescEsc}}">
+            <span class="env-rail-icon env-icon-agy2" aria-hidden="true">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2L3.5 20.5h3.8l1.9-4.3h5.6l1.9 4.3h3.8L12 2z"></path>
+                <path d="M10.4 13L12 9.1 13.6 13h-3.2z" fill="currentColor" stroke="none"></path>
+              </svg>
+            </span>
+            <span class="env-rail-item-body">
+              <span class="env-rail-item-title">{{envTargetDesktop}}</span>
+              <span class="env-rail-item-sub">Desktop &amp; CLI</span>
+            </span>
+          </button>
+
+          <button type="button" role="tab" aria-selected="false" class="env-rail-item" id="env-btn-ide" data-env="ide" onclick="switchEnvironmentTarget('ide')" data-rail-tip="{{envTargetIdeEsc}} — {{envTargetIdeDescEsc}}">
+            <span class="env-rail-icon env-icon-ide" aria-hidden="true">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="16 18 22 12 16 6"></polyline>
+                <polyline points="8 6 2 12 8 18"></polyline>
+                <line x1="14" y1="4" x2="10" y2="20"></line>
+              </svg>
+            </span>
+            <span class="env-rail-item-body">
+              <span class="env-rail-item-title">{{envTargetIde}}</span>
+              <span class="env-rail-item-sub">VS Code Fork</span>
+            </span>
+          </button>
+
+          <button type="button" role="tab" aria-selected="false" class="env-rail-item" id="env-btn-dsh" data-env="dsh" onclick="switchEnvironmentTarget('dsh')" data-rail-tip="{{envTargetDshEsc}} — {{envTargetDshDescEsc}}">
+            <span class="env-rail-icon env-icon-dsh" aria-hidden="true">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"></path>
+                <path d="M12 12l8-4.5"></path>
+                <path d="M12 12v9"></path>
+                <path d="M12 12L4 7.5"></path>
+              </svg>
+            </span>
+            <span class="env-rail-item-body">
+              <span class="env-rail-item-title">{{envTargetDsh}}</span>
+              <span class="env-rail-item-sub">Cordis / project-sets</span>
+            </span>
+          </button>
+        </nav>
+      </div>
+    </aside>
+
+    <div class="container">
     <!-- Unified Permanent Sticky Navigation Header (ALWAYS AT TOP: 0) -->
     <div class="sticky-nav-header" id="sticky-nav-header">
       <!-- Row 1: Tab Selection Row with Language Selector -->
@@ -147,6 +207,31 @@
             </svg>
             <span id="grouping-mode-text">{{groupingModeText}}</span>
           </button>
+          <button class="btn btn-secondary" style="padding: 4px 8px; font-size: 11px; height: 26px; display: inline-flex; align-items: center; justify-content: center; gap: 4px;" id="btn-live-context-toolbar" title="{{liveContextTitle}}" onclick="openLiveContextModal(event)">
+            <span style="font-size: 12px;">👁</span>
+            <span>{{liveContextBtn}}</span>
+            <span id="engine-warn-badge" style="display: none; background: #d97706; color: #ffffff; font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 10px; margin-left: 2px; font-variant-numeric: tabular-nums;"></span>
+          </button>
+          <label class="dsh-default-mcp-toolbar" id="dsh-default-mcp-wrap" style="display: none;" title="{{dshDefaultMcpModeTipEsc}}">
+            <span class="dsh-default-mcp-label">{{dshDefaultMcpModeLabel}}</span>
+            <select id="dsh-default-mcp-select" class="dsh-mcp-mode-select" onchange="changeDshDefaultMcpMode(this.value)">
+              <option value="brief">{{dshMcpModeBrief}}</option>
+              <option value="lazy">{{dshMcpModeLazy}}</option>
+              <option value="eager">{{dshMcpModeEager}}</option>
+            </select>
+          </label>
+          <button class="btn btn-secondary" style="padding: 4px 8px; font-size: 11px; height: 26px; display: none; align-items: center; justify-content: center; gap: 4px;" id="btn-dsh-create-mcp" title="{{dshAddMcpTitleEsc}}" onclick="openDshCreateMcpModal(event)">
+            <span>{{dshAddMcpBtn}}</span>
+          </button>
+          <button class="btn btn-secondary" style="padding: 4px 8px; font-size: 11px; height: 26px; display: none; align-items: center; justify-content: center; gap: 5px;" id="btn-dsh-chat-tools" title="{{dshChatToolsTitleEsc}}" onclick="openDshChatToolsModal(event)">
+            <span style="font-size: 12px;">🔍</span>
+            <span>{{dshChatToolsBtn}}</span>
+            <span id="dsh-pending-cache-badge" style="display: none; background: #2563eb; color: #ffffff; font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 10px; font-variant-numeric: tabular-nums;"></span>
+          </button>
+          <button class="btn btn-secondary dsh-theme-toggle-btn" style="padding: 4px 8px; font-size: 11px; height: 26px; display: none; align-items: center; justify-content: center; gap: 5px;" id="btn-dsh-theme-toggle" title="{{dshThemeToggleTitleEsc}}" onclick="toggleDshPanelTheme(event)">
+            <span style="font-size: 11.5px;">🎨</span>
+            <span id="btn-dsh-theme-text">{{dshThemeAutoBtn}}</span>
+          </button>
           <button class="btn btn-secondary" style="padding: 4px 8px; font-size: 11px; height: 26px; display: inline-flex; align-items: center; justify-content: center; gap: 4px;" id="btn-soft-apply-toolbar" title="{{softApplyTitle}}" onclick="triggerSoftApply(event)">
             <span style="font-size: 12px; color: #fbbf24;">⚡</span>
             <span>{{softApplyBtn}}</span>
@@ -189,6 +274,12 @@
         <h1>{{title}}</h1>
         <p class="subtitle">{{subtitle}}</p>
       </header>
+
+      <!-- Active Environment Context Note Strip (Desktop Multi-Environment) -->
+      <div class="env-context-note-strip" id="env-context-note-strip" style="display: none;">
+        <span class="env-context-note-badge" id="env-context-note-badge">Antigravity 2.0</span>
+        <span class="env-context-note-text" id="env-context-note-text"></span>
+      </div>
 
       <div class="glass-card config-repos-section" id="config-repos-section">
         <div class="config-repos-main-header" onclick="toggleConfigReposSection()" style="cursor: pointer; user-select: none;" title="{{toggleCategory}}">
@@ -640,7 +731,7 @@
               </svg>
               <span id="detail-view-mode-text">{{detailViewModeText}}</span>
             </button>
-            <button class="btn" style="padding: 3px 6px; font-size: 10px; display: flex; align-items: center; gap: 3px; font-weight: 500; height: 20px;" onclick="openCreateModal('skill', 'plugin', activePluginId)">
+            <button class="btn" id="detail-btn-create-skill" style="padding: 3px 6px; font-size: 10px; display: flex; align-items: center; gap: 3px; font-weight: 500; height: 20px;" onclick="openCreateModal('skill', 'plugin', activePluginId)">
               <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
                 <line x1="12" y1="5" x2="12" y2="19"></line>
                 <line x1="5" y1="12" x2="19" y2="12"></line>
@@ -666,6 +757,10 @@
       <div class="resource-section" id="detail-hooks-section">
         <div class="resource-section-title">{{tabHooks}}</div>
         <div class="resource-list" id="detail-hooks-list"></div>
+      </div>
+      <div class="resource-section" id="detail-sidecars-section" style="display: none;">
+        <div class="resource-section-title">{{tabSidecars}}</div>
+        <div class="resource-list" id="detail-sidecars-list"></div>
       </div>
     </div>
     
@@ -911,6 +1006,7 @@
           </div>
         </div>
       </div>
+    </div>
     </div>
   </div>
 

@@ -7,6 +7,7 @@ try {
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const { execFileSync } = require('child_process');
 const {
   logDebug,
   areDirsIdentical,
@@ -17,41 +18,67 @@ const {
   readSkillInfo,
   readWorkflowInfo,
   getBuiltinPath,
+  getBuiltinPaths,
+  getRuntimeTarget,
+  isIdeRuntime,
   getAntigravityIdePath,
   getActivePluginsPath,
+  getActiveSkillsPath,
+  getActiveWorkflowsPath,
   getGlobalPluginsJsonPath,
   getGlobalSkillsJsonPath,
   getWorkspacePluginConfigPath,
   getWorkspaceSkillConfigPath,
+  getConfigResolutionBaseDir,
   readJsonConfigFile,
   resolveJsonConfigPath,
   isPatternMatch,
+  getAntigravityPluginConfigState,
   isAntigravityPluginGloballyEnabled,
   isPathInJsonConfigEntries,
   isNameExcludedInJsonConfig,
   getWorkspaceCustomizationDirs,
+  getAncestorDirsUpToRepoRoot,
+  inspectRuleFile,
+  RULE_PER_FILE_BYTE_LIMIT,
+  RULES_AGGREGATE_TOKEN_BUDGET,
   getMarkdownFilesRecursive
 } = require('./fsUtils');
+const engineOracle = require('./engineOracle');
 
 // Scan conflicts between active and storage folders (legacy stub, no storage conflicts in native mode)
 function scanConflicts() {
   return [];
 }
 
-function attachPluginActivationState(p, workspaceRoots = []) {
+function attachPluginActivationState(p, workspaceRoots = [], targetOverride = null) {
   const pluginDirName = p.rawId || p.id || path.basename(p.physicalPath);
-  
-  // 1. Antigravity IDE state: plugin.json's disabled field is the primary source of truth
-  const isManifestDisabled = p.disabled === true;
+  const ideMode = isIdeRuntime(targetOverride);
 
-  // Global exclude list in ~/.gemini/config/plugins.json
+  // 1. Host-specific global activation rule:
+  // - Antigravity IDE (v1.107 .vsix): ignores config.json plugins map; uses strictly plugin.json disabled + plugins.json exclude.
+  // - Antigravity 2.0 Desktop / CLI agy: config.json plugins.<dir>.enabled wins over plugin.json disabled.
+  const isManifestDisabled = p.disabled === true;
+  const cfgState = getAntigravityPluginConfigState(pluginDirName, p.name);
+  const isConfigExplicitlyDisabled = !ideMode && cfgState.hasExplicitState && cfgState.enabled === false;
+  const effectiveManifestOrConfigEnabled = ideMode
+    ? !isManifestDisabled
+    : (cfgState.hasExplicitState ? !!cfgState.enabled : !isManifestDisabled);
+
+  p.crossHostMismatch = !!(cfgState.hasExplicitState && (!!cfgState.enabled !== !isManifestDisabled));
+
+  // Global exclude / include_only list in ~/.gemini/config/plugins.json
   const globalPluginsJson = getGlobalPluginsJsonPath();
   const isGloballyExcluded = isNameExcludedInJsonConfig(globalPluginsJson, pluginDirName, p.physicalPath) ||
                              (p.name && isNameExcludedInJsonConfig(globalPluginsJson, p.name, p.physicalPath)) ||
                              (p.id && isNameExcludedInJsonConfig(globalPluginsJson, p.id, p.physicalPath));
+  const globalCfgData = fs.existsSync(globalPluginsJson) ? readJsonConfigFile(globalPluginsJson) : { exclude: [] };
+  const isRootExcluded = isPatternMatch(pluginDirName, globalCfgData.exclude) ||
+                         (p.name && isPatternMatch(p.name, globalCfgData.exclude));
 
-  const isGloballyEnabled = !isManifestDisabled && !isGloballyExcluded;
+  const isGloballyEnabled = effectiveManifestOrConfigEnabled && !isGloballyExcluded;
   p.isGloballyEnabled = isGloballyEnabled;
+  p.isConfigDisabled = isConfigExplicitlyDisabled;
 
   // 2. Workspace project state from .agents/plugins.json
   let isEnabledForProject = false;
@@ -87,9 +114,9 @@ function attachPluginActivationState(p, workspaceRoots = []) {
 
   // Local plugins inside workspace are active by default unless disabled or excluded
   if (p.isLocal) {
-    p.isEnabled = !isExcludedInProject && !isManifestDisabled;
+    p.isEnabled = !isExcludedInProject && effectiveManifestOrConfigEnabled;
   } else if (isEnabledForProject) {
-    const isDefaultGlobalBlocked = p.source === 'global' && p.isGloballyEnabled === false;
+    const isDefaultGlobalBlocked = !effectiveManifestOrConfigEnabled || isRootExcluded || (p.source === 'global' && p.isGloballyEnabled === false);
     p.isEnabled = !isDefaultGlobalBlocked;
     p.isDefaultGlobalBlocked = isDefaultGlobalBlocked;
   } else if (isExcludedInProject) {
@@ -99,7 +126,7 @@ function attachPluginActivationState(p, workspaceRoots = []) {
   }
 }
 
-function scanPluginsInDirectory(dirPath, source, sourceLabel, workspaceRoots = [], isLocal = false, workspaceName = '', includeOnly = null, exclude = null) {
+function scanPluginsInDirectory(dirPath, source, sourceLabel, workspaceRoots = [], isLocal = false, workspaceName = '', includeOnly = null, exclude = null, targetOverride = null) {
   const plugins = [];
   if (!fs.existsSync(dirPath)) return plugins;
 
@@ -118,7 +145,7 @@ function scanPluginsInDirectory(dirPath, source, sourceLabel, workspaceRoots = [
       pInfo.workspaceName = workspaceName;
       pInfo.source = source;
       pInfo.sourceLabel = sourceLabel;
-      attachPluginActivationState(pInfo, workspaceRoots);
+      attachPluginActivationState(pInfo, workspaceRoots, targetOverride);
       plugins.push(pInfo);
       return plugins;
     }
@@ -139,7 +166,7 @@ function scanPluginsInDirectory(dirPath, source, sourceLabel, workspaceRoots = [
           pInfo.workspaceName = workspaceName;
           pInfo.source = source;
           pInfo.sourceLabel = sourceLabel;
-          attachPluginActivationState(pInfo, workspaceRoots);
+          attachPluginActivationState(pInfo, workspaceRoots, targetOverride);
           plugins.push(pInfo);
         }
       }
@@ -151,10 +178,11 @@ function scanPluginsInDirectory(dirPath, source, sourceLabel, workspaceRoots = [
 }
 
 // Scan global plugins: ~/.gemini/config/plugins and declared in ~/.gemini/config/plugins.json
-function scanPlugins(activePath, workspaceRoots = []) {
+function scanPlugins(activePath, workspaceRoots = [], targetOverride = null) {
   activePath = activePath || getActivePluginsPath();
   const plugins = [];
   const seenPaths = new Set();
+  const seenNames = new Map();
 
   logDebug(`scanPlugins: activePath=${activePath}`);
 
@@ -163,38 +191,49 @@ function scanPlugins(activePath, workspaceRoots = []) {
     try { fs.mkdirSync(activePath, { recursive: true }); } catch (e) {}
   }
 
-  const defaultPlugins = scanPluginsInDirectory(activePath, 'global', 'Global', workspaceRoots, false, '');
+  const defaultPlugins = scanPluginsInDirectory(activePath, 'global', 'Global', workspaceRoots, false, '', null, null, targetOverride);
   for (const p of defaultPlugins) {
     const norm = path.normalize(p.physicalPath).toLowerCase();
     if (!seenPaths.has(norm)) {
       seenPaths.add(norm);
+      const nameKey = String(p.name || p.id).toLowerCase();
+      seenNames.set(nameKey, p.sourceLabel || 'Global');
       plugins.push(p);
     }
   }
 
   // 2. Scan external plugins from ~/.gemini/config/plugins.json
+  // Do NOT filter out excluded plugins at directory scan time so disabled plugins remain visible in UI to re-enable.
   const globalPluginsJson = getGlobalPluginsJsonPath();
   if (fs.existsSync(globalPluginsJson)) {
     const configData = readJsonConfigFile(globalPluginsJson);
     const entries = configData.entries || [];
-    const topExclude = configData.exclude || [];
-    const topIncludeOnly = configData.include_only || [];
 
     for (const entry of entries) {
       const rawPath = typeof entry === 'string' ? entry : entry.path;
       if (!rawPath) continue;
 
-      const resolved = resolveJsonConfigPath(rawPath, path.dirname(globalPluginsJson));
+      const resolved = resolveJsonConfigPath(rawPath, getConfigResolutionBaseDir(globalPluginsJson));
       if (!fs.existsSync(resolved)) continue;
 
-      const entryIncludeOnly = entry.include_only || (topIncludeOnly.length > 0 ? topIncludeOnly : null);
-      const label = `plugins.json (${path.basename(resolved)})`;
+      const repoFolderName = path.basename(resolved);
+      const label = `plugins.json (${repoFolderName})`;
 
-      const found = scanPluginsInDirectory(resolved, 'configured', label, workspaceRoots, false, '', entryIncludeOnly, topExclude);
+      const found = scanPluginsInDirectory(resolved, 'configured', label, workspaceRoots, false, '', null, null, targetOverride);
       for (const p of found) {
         const norm = path.normalize(p.physicalPath).toLowerCase();
         if (!seenPaths.has(norm)) {
           seenPaths.add(norm);
+          const nameKey = String(p.name || p.id).toLowerCase();
+          if (seenNames.has(nameKey)) {
+            // Per Antigravity spec, duplicate plugin names are silently dropped in favor of the first discovered
+            p.id = `${p.id}--${repoFolderName}`;
+            p.isShadowedDuplicate = true;
+            p.shadowedBy = seenNames.get(nameKey);
+            p.isEnabled = false;
+          } else {
+            seenNames.set(nameKey, label);
+          }
           plugins.push(p);
         }
       }
@@ -206,7 +245,7 @@ function scanPlugins(activePath, workspaceRoots = []) {
 }
 
 // Scan local workspace plugins: <wsRoot>/{.agents,.agent,_agents,_agent}/plugins/ and declared in plugins.json
-function scanLocalPlugins(workspaceRoots = [], seenPaths = new Set()) {
+function scanLocalPlugins(workspaceRoots = [], seenPaths = new Set(), targetOverride = null) {
   const localPlugins = [];
   if (!workspaceRoots || workspaceRoots.length === 0) return localPlugins;
 
@@ -219,7 +258,7 @@ function scanLocalPlugins(workspaceRoots = [], seenPaths = new Set()) {
     for (const cDir of checkDirs) {
       const wsPluginsPath = path.join(cDir, 'plugins');
       if (fs.existsSync(wsPluginsPath)) {
-        const found = scanPluginsInDirectory(wsPluginsPath, 'workspace', wsName, workspaceRoots, true, wsName);
+        const found = scanPluginsInDirectory(wsPluginsPath, 'workspace', wsName, workspaceRoots, true, wsName, null, null, targetOverride);
         for (const p of found) {
           const norm = path.normalize(p.physicalPath).toLowerCase();
           if (!seenPaths.has(norm)) {
@@ -248,7 +287,7 @@ function scanLocalPlugins(workspaceRoots = [], seenPaths = new Set()) {
         // If plugin is inside workspace, consider it local; otherwise it's an imported plugin
         const isUnderWs = !path.relative(wsRoot, resolved).startsWith('..') && !path.isAbsolute(path.relative(wsRoot, resolved));
         const label = `${wsName} (plugins.json)`;
-        const found = scanPluginsInDirectory(resolved, isUnderWs ? 'workspace' : 'imported', label, workspaceRoots, isUnderWs, wsName, entry.include_only);
+        const found = scanPluginsInDirectory(resolved, isUnderWs ? 'workspace' : 'imported', label, workspaceRoots, isUnderWs, wsName, null, null, targetOverride);
         for (const p of found) {
           const pNorm = path.normalize(p.physicalPath).toLowerCase();
           if (!seenPaths.has(pNorm)) {
@@ -260,6 +299,71 @@ function scanLocalPlugins(workspaceRoots = [], seenPaths = new Set()) {
     }
   }
   return localPlugins;
+}
+
+// Scan Built-in plugins strictly for the active host target:
+// - IDE (.vsix): ~/.gemini/antigravity-ide/builtin/plugins (if present)
+// - Desktop 2.0: ~/.gemini/antigravity/builtin/plugins (e.g. Swarm)
+// Built-in plugins are read-only on disk (cannot be deleted, moved, or edited),
+// while Antigravity 2.0 / CLI allows toggling them globally via ~/.gemini/config/config.json (plugins.<dirName>.enabled).
+function scanBuiltinPlugins(workspaceRoots = [], targetOverride = null) {
+  const builtinPlugins = [];
+  const ideMode = isIdeRuntime(targetOverride);
+  const activeBuiltinRoot = getBuiltinPath(targetOverride);
+  const builtinPluginsDir = path.join(activeBuiltinRoot, 'plugins');
+  if (!fs.existsSync(builtinPluginsDir)) return builtinPlugins;
+
+  try {
+    const items = fs.readdirSync(builtinPluginsDir, { withFileTypes: true });
+    for (const item of items) {
+      if (!item.isDirectory()) continue;
+      const pDir = path.join(builtinPluginsDir, item.name);
+      if (!fs.existsSync(path.join(pDir, 'plugin.json'))) continue;
+
+      const pInfo = readPluginInfo(pDir);
+      const dirName = item.name;
+      pInfo.id = `builtin-plugin-${dirName}`;
+      pInfo.rawId = dirName;
+      pInfo.physicalPath = pDir;
+      pInfo.isBuiltin = true;
+      pInfo.isProtected = true;
+      pInfo.isLocal = false;
+      pInfo.workspaceName = '';
+      pInfo.scope = 'builtin';
+      pInfo.source = 'builtin';
+      pInfo.sourceLabel = 'Built-in';
+
+      const cfgState = getAntigravityPluginConfigState(dirName, pInfo.name);
+      const enabled = ideMode
+        ? !pInfo.disabled
+        : (cfgState.hasExplicitState ? !!cfgState.enabled : !pInfo.disabled);
+
+      pInfo.isGloballyEnabled = enabled;
+      pInfo.isConfigDisabled = !ideMode && cfgState.hasExplicitState && cfgState.enabled === false;
+      pInfo.isEnabled = enabled;
+      pInfo.isEnabledForProject = false;
+      pInfo.isExcludedInProject = false;
+      pInfo.projectActive = null;
+      pInfo.projectOverride = 'none';
+      pInfo.canToggleGlobal = !ideMode;
+
+      for (const sk of pInfo.skills || []) {
+        sk.isBuiltin = true;
+        sk.isProtected = true;
+      }
+      for (const rl of pInfo.rules || []) {
+        rl.isBuiltin = true;
+        rl.isProtected = true;
+      }
+
+      builtinPlugins.push(pInfo);
+    }
+  } catch (e) {
+    logDebug(`Error scanning builtin plugins in ${builtinPluginsDir}: ${e.message}`);
+  }
+
+  builtinPlugins.sort((a, b) => (a.displayName || a.name).localeCompare(b.displayName || b.name));
+  return builtinPlugins;
 }
 
 function attachSkillActivationState(s, workspaceRoots = []) {
@@ -288,10 +392,10 @@ function attachSkillActivationState(s, workspaceRoots = []) {
                         isPathInJsonConfigEntries(wsConfigPath, s.physicalPath, skillName) ||
                         isPathInJsonConfigEntries(wsRootConfigPath, s.physicalPath, skillDirName) ||
                         isPathInJsonConfigEntries(wsRootConfigPath, s.physicalPath, skillName);
-      const isExcl = isNameExcludedInJsonConfig(wsConfigPath, skillDirName) ||
-                     isNameExcludedInJsonConfig(wsConfigPath, skillName) ||
-                     isNameExcludedInJsonConfig(wsRootConfigPath, skillDirName) ||
-                     isNameExcludedInJsonConfig(wsRootConfigPath, skillName);
+      const isExcl = isNameExcludedInJsonConfig(wsConfigPath, skillDirName, s.physicalPath) ||
+                     isNameExcludedInJsonConfig(wsConfigPath, skillName, s.physicalPath) ||
+                     isNameExcludedInJsonConfig(wsRootConfigPath, skillDirName, s.physicalPath) ||
+                     isNameExcludedInJsonConfig(wsRootConfigPath, skillName, s.physicalPath);
 
       if (inEntries) {
         isEnabledForProject = true;
@@ -425,6 +529,29 @@ function scanSkills(activePath, workspaceRoots = []) {
     }
   }
 
+  // 3. Scan Antigravity CLI-specific skill folders if present on disk (~/.gemini/antigravity-cli/skills & ~/.gemini/skills)
+  const cliSkillDirs = [
+    { dir: path.join(os.homedir(), '.gemini', 'antigravity-cli', 'skills'), label: 'CLI (~/.gemini/antigravity-cli/skills)' },
+    { dir: path.join(os.homedir(), '.gemini', 'skills'), label: 'CLI Shared (~/.gemini/skills)' }
+  ];
+  for (const cliItem of cliSkillDirs) {
+    if (fs.existsSync(cliItem.dir)) {
+      const foundCli = scanSkillsInDirectory(cliItem.dir, 'cli', cliItem.label, workspaceRoots, false, '');
+      for (const s of foundCli) {
+        const norm = path.normalize(s.physicalPath).toLowerCase();
+        if (!seenPaths.has(norm)) {
+          seenPaths.add(norm);
+          s.isCliOnly = true;
+          // Per Antigravity spec, CLI-only skill folders ignore skills.json exclude lists
+          s.isGloballyExcluded = false;
+          s.isGloballyEnabled = true;
+          s.isEnabled = true;
+          skills.push(s);
+        }
+      }
+    }
+  }
+
   skills.sort((a, b) => a.displayName.localeCompare(b.displayName));
   return skills;
 }
@@ -485,10 +612,13 @@ function scanLocalSkills(workspaceRoots = [], seenPaths = new Set()) {
   return localSkills;
 }
 
-// Scan Built-in skills from Antigravity IDE (~/.gemini/antigravity-ide/builtin/skills)
-function scanBuiltinSkills() {
+// Scan Built-in skills strictly for the active host target:
+// - IDE (.vsix): ~/.gemini/antigravity-ide/builtin/skills
+// - Desktop 2.0: ~/.gemini/antigravity/builtin/skills
+function scanBuiltinSkills(targetOverride = null) {
   const builtinSkills = [];
-  const builtinSkillsDir = path.join(getBuiltinPath(), 'skills');
+  const activeBuiltinRoot = getBuiltinPath(targetOverride);
+  const builtinSkillsDir = path.join(activeBuiltinRoot, 'skills');
   if (fs.existsSync(builtinSkillsDir)) {
     try {
       const items = fs.readdirSync(builtinSkillsDir, { withFileTypes: true });
@@ -511,7 +641,7 @@ function scanBuiltinSkills() {
         }
       }
     } catch (e) {
-      logDebug(`Error scanning builtin skills: ${e.message}`);
+      logDebug(`Error scanning builtin skills in ${builtinSkillsDir}: ${e.message}`);
     }
   }
   return builtinSkills;
@@ -624,58 +754,305 @@ function scanBuiltinWorkflows() {
   return builtinWorkflows;
 }
 
-// Scan all rules across Global (strictly 2 files: GEMINI.md & AGENTS.md), Builtin, Workspaces, and Plugins
+// Helper to match rule names/relative paths in rules.json include_only / exclude (supports with or without .md)
+function matchesRuleManifestList(fileName, relPathNorm, patterns) {
+  if (!Array.isArray(patterns) || patterns.length === 0) return false;
+  const nameLower = String(fileName || '').toLowerCase();
+  const stemLower = nameLower.endsWith('.md') ? nameLower.slice(0, -3) : nameLower;
+  const relLower = String(relPathNorm || '').replace(/\\/g, '/').toLowerCase();
+  const relStemLower = relLower.endsWith('.md') ? relLower.slice(0, -3) : relLower;
+
+  return patterns.some((rawPat) => {
+    const pat = String(rawPat || '').trim().replace(/\\/g, '/').toLowerCase();
+    if (!pat) return false;
+    const patStem = pat.endsWith('.md') ? pat.slice(0, -3) : pat;
+    return (
+      pat === nameLower ||
+      patStem === stemLower ||
+      pat === relLower ||
+      patStem === relStemLower
+    );
+  });
+}
+
+// Parse rules.json discovery manifest (global or workspace) with inherits, entries, include_only, exclude
+function parseRulesJsonManifest(rulesJsonPath, defaultBaseDir, visited = new Set()) {
+  const registeredFiles = new Set();
+  const excludedFiles = new Set();
+  const topExcludePatterns = [];
+  const externalRuleFiles = [];
+
+  if (!rulesJsonPath || !fs.existsSync(rulesJsonPath)) {
+    return {
+      registeredFiles,
+      externalRuleFiles,
+      isExcluded(fullPath, fileName, relNorm) {
+        return excludedFiles.has(path.normalize(fullPath).toLowerCase()) ||
+               matchesRuleManifestList(fileName, relNorm, topExcludePatterns);
+      }
+    };
+  }
+
+  const normManifest = path.normalize(rulesJsonPath).toLowerCase();
+  if (visited.has(normManifest)) {
+    return {
+      registeredFiles,
+      externalRuleFiles,
+      isExcluded: () => false
+    };
+  }
+  visited.add(normManifest);
+
+  const baseDir = defaultBaseDir || getConfigResolutionBaseDir(rulesJsonPath);
+  const cfg = readJsonConfigFile(rulesJsonPath);
+
+  if (Array.isArray(cfg.exclude)) {
+    topExcludePatterns.push(...cfg.exclude);
+  }
+
+  // 1. Process inherits
+  for (const inh of cfg.inherits || []) {
+    const inhRaw = typeof inh === 'string' ? inh : inh.path;
+    if (!inhRaw) continue;
+    const resolvedManifest = resolveJsonConfigPath(inhRaw, baseDir);
+    if (!fs.existsSync(resolvedManifest)) continue;
+    const inhBase = getConfigResolutionBaseDir(resolvedManifest);
+    const child = parseRulesJsonManifest(resolvedManifest, inhBase, visited);
+    const inhInclude = (typeof inh === 'object' && Array.isArray(inh.include_only)) ? inh.include_only : null;
+    const inhExclude = (typeof inh === 'object' && Array.isArray(inh.exclude)) ? inh.exclude : [];
+
+    for (const f of child.externalRuleFiles) {
+      if (matchesRuleManifestList(f.name, f.relPath, inhExclude)) continue;
+      if (inhInclude && inhInclude.length > 0 && !matchesRuleManifestList(f.name, f.relPath, inhInclude)) continue;
+      registeredFiles.add(path.normalize(f.fullPath).toLowerCase());
+      externalRuleFiles.push(f);
+    }
+  }
+
+  // 2. Process entries
+  for (const ent of cfg.entries || []) {
+    const entRaw = typeof ent === 'string' ? ent : ent.path;
+    if (!entRaw) continue;
+    const resolved = resolveJsonConfigPath(entRaw, baseDir);
+    if (!fs.existsSync(resolved)) continue;
+
+    const entInclude = (typeof ent === 'object' && Array.isArray(ent.include_only)) ? ent.include_only : null;
+    const entExclude = (typeof ent === 'object' && Array.isArray(ent.exclude)) ? ent.exclude : [];
+
+    try {
+      const st = fs.statSync(resolved);
+      if (st.isFile() && resolved.toLowerCase().endsWith('.md')) {
+        const fName = path.basename(resolved);
+        const normF = path.normalize(resolved).toLowerCase();
+        if (matchesRuleManifestList(fName, fName, entExclude)) {
+          excludedFiles.add(normF);
+        } else {
+          registeredFiles.add(normF);
+          externalRuleFiles.push({
+            fullPath: resolved,
+            name: fName,
+            relPath: fName,
+            sourceLabel: `rules.json (${path.basename(path.dirname(resolved))})`
+          });
+        }
+      } else if (st.isDirectory()) {
+        const mdFiles = getMarkdownFilesRecursive(resolved);
+        for (const item of mdFiles) {
+          const relNorm = item.relPath.replace(/\\/g, '/');
+          const isNested = relNorm.includes('/');
+          const normF = path.normalize(item.fullPath).toLowerCase();
+
+          if (matchesRuleManifestList(item.name, relNorm, entExclude)) {
+            excludedFiles.add(normF);
+            continue;
+          }
+          if (entInclude && entInclude.length > 0) {
+            if (!matchesRuleManifestList(item.name, relNorm, entInclude)) continue;
+            registeredFiles.add(normF);
+            externalRuleFiles.push({
+              fullPath: item.fullPath,
+              name: item.name,
+              relPath: relNorm,
+              sourceLabel: `rules.json (${path.basename(resolved)})`
+            });
+          } else if (!isNested) {
+            // Without include_only, entries scan 1 level deep per Antigravity spec
+            registeredFiles.add(normF);
+            externalRuleFiles.push({
+              fullPath: item.fullPath,
+              name: item.name,
+              relPath: relNorm,
+              sourceLabel: `rules.json (${path.basename(resolved)})`
+            });
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  return {
+    registeredFiles,
+    externalRuleFiles,
+    isExcluded(fullPath, fileName, relNorm) {
+      return excludedFiles.has(path.normalize(fullPath).toLowerCase()) ||
+             matchesRuleManifestList(fileName, relNorm, topExcludePatterns);
+    }
+  };
+}
+
+// Scan all rules across Global (GEMINI.md, AGENTS.md, ~/.gemini/config/rules, rules.json), Builtin, Workspaces, and Plugins
 function scanAllRules(workspaceRoots, plugins) {
   const allRules = [];
   const seenRulePaths = new Set();
-
-  // 1. Global rules: strictly the 2 files in ~/.gemini
   const homeDir = os.homedir();
-  const globalGemini = path.join(homeDir, '.gemini', 'GEMINI.md');
-  const globalAgents = path.join(homeDir, '.gemini', 'AGENTS.md');
+  const geminiConfigDir = path.join(homeDir, '.gemini', 'config');
+  const globalManifest = parseRulesJsonManifest(path.join(geminiConfigDir, 'rules.json'), geminiConfigDir);
 
-  if (fs.existsSync(globalGemini)) {
-    seenRulePaths.add(path.normalize(globalGemini).toLowerCase());
-    let desc = '';
-    try {
-      const content = fs.readFileSync(globalGemini, 'utf8');
-      const fm = parseFrontmatter(content);
-      desc = fm.description || 'Global GEMINI.md rules for AI agents';
-    } catch (e) {}
-    allRules.push({
+  function buildRuleRecord(baseFields, inspected, scopeActive = true, isExcludedByManifest = false) {
+    return {
+      ...baseFields,
+      description: inspected.description,
+      isEmpty: inspected.isEmpty,
+      rawBytes: inspected.rawBytes,
+      effectiveBytes: inspected.effectiveBytes,
+      loadedBytes: inspected.loadedBytes,
+      truncatedBytes: inspected.truncatedBytes,
+      loadedPercent: inspected.loadedPercent,
+      isTruncated: inspected.isTruncated,
+      trigger: inspected.trigger,
+      invalidTriggerValue: inspected.invalidTriggerValue,
+      activationMode: inspected.activationMode,
+      globs: inspected.globs,
+      isSkippedByEngine: Boolean(inspected.isSkippedByEngine),
+      skipReason: inspected.skipReason || '',
+      includedPaths: inspected.includedPaths || [],
+      isExcludedByManifest,
+      _scopeActive: Boolean(scopeActive)
+    };
+  }
+
+  // 1A. Global standalone rules (~/.gemini/GEMINI.md, ~/.gemini/AGENTS.md, plus ~/.gemini/config/GEMINI.md & AGENTS.md if present)
+  const globalStandaloneCandidates = [
+    {
       id: 'global-gemini-md',
       name: 'GEMINI.md',
       displayName: 'GEMINI.md (Global)',
-      description: desc,
-      physicalPath: globalGemini,
-      source: 'global',
-      sourceLabel: 'Global',
-      isGlobal: true,
-      isProtected: true,
-      isEnabled: true
-    });
-  }
-
-  if (fs.existsSync(globalAgents)) {
-    seenRulePaths.add(path.normalize(globalAgents).toLowerCase());
-    let desc = '';
-    try {
-      const content = fs.readFileSync(globalAgents, 'utf8');
-      const fm = parseFrontmatter(content);
-      desc = fm.description || 'Global AGENTS.md rules for AI agents';
-    } catch (e) {}
-    allRules.push({
+      fullPath: path.join(homeDir, '.gemini', 'GEMINI.md'),
+      fallbackDesc: 'Global GEMINI.md rules for AI agents',
+      emptyDesc: 'Empty global rule file (0 bytes — not injected into context)',
+      isProtected: true
+    },
+    {
       id: 'global-agents-md',
       name: 'AGENTS.md',
       displayName: 'AGENTS.md (Global)',
-      description: desc,
-      physicalPath: globalAgents,
-      source: 'global',
-      sourceLabel: 'Global',
-      isGlobal: true,
-      isProtected: true,
-      isEnabled: true
+      fullPath: path.join(homeDir, '.gemini', 'AGENTS.md'),
+      fallbackDesc: 'Global AGENTS.md rules for AI agents',
+      emptyDesc: 'Empty global rule file (0 bytes — not injected into context)',
+      isProtected: true
+    },
+    {
+      id: 'global-config-gemini-md',
+      name: 'GEMINI.md',
+      displayName: 'config/GEMINI.md (Global)',
+      fullPath: path.join(geminiConfigDir, 'GEMINI.md'),
+      fallbackDesc: 'Global config GEMINI.md rules for AI agents',
+      emptyDesc: 'Empty global rule file (0 bytes — not injected into context)',
+      isProtected: true
+    },
+    {
+      id: 'global-config-agents-md',
+      name: 'AGENTS.md',
+      displayName: 'config/AGENTS.md (Global)',
+      fullPath: path.join(geminiConfigDir, 'AGENTS.md'),
+      fallbackDesc: 'Global config AGENTS.md rules for AI agents',
+      emptyDesc: 'Empty global rule file (0 bytes — not injected into context)',
+      isProtected: true
+    }
+  ];
+
+  for (const cand of globalStandaloneCandidates) {
+    if (fs.existsSync(cand.fullPath)) {
+      const normKey = path.normalize(cand.fullPath).toLowerCase();
+      if (seenRulePaths.has(normKey)) continue;
+      seenRulePaths.add(normKey);
+
+      const inspected = inspectRuleFile(cand.fullPath, {
+        requireTrigger: false,
+        fallbackDescription: cand.fallbackDesc
+      });
+      if (inspected.isEmpty) {
+        inspected.description = cand.emptyDesc;
+      }
+      const isExcl = globalManifest.isExcluded(cand.fullPath, cand.name, cand.name);
+      allRules.push(buildRuleRecord({
+        id: cand.id,
+        name: cand.name,
+        displayName: cand.displayName,
+        physicalPath: cand.fullPath,
+        source: 'global',
+        sourceLabel: 'Global',
+        isGlobal: true,
+        isProtected: cand.isProtected
+      }, inspected, true, isExcl));
+    }
+  }
+
+  // 1B. Global modular rules (~/.gemini/config/rules/*.md and ~/.gemini/config/rules.json)
+  const globalRulesDir = path.join(geminiConfigDir, 'rules');
+  if (fs.existsSync(globalRulesDir)) {
+    try {
+      const mdFiles = getMarkdownFilesRecursive(globalRulesDir);
+      for (const item of mdFiles) {
+        const normKey = path.normalize(item.fullPath).toLowerCase();
+        if (seenRulePaths.has(normKey)) continue;
+        seenRulePaths.add(normKey);
+
+        const relNorm = item.relPath.replace(/\\/g, '/');
+        const isNested = relNorm.includes('/');
+        const isReg = globalManifest.registeredFiles.has(normKey);
+        const isExcl = globalManifest.isExcluded(item.fullPath, item.name, relNorm);
+        const inspected = inspectRuleFile(item.fullPath, {
+          requireTrigger: true,
+          isNestedDepth: isNested,
+          registeredInManifest: isReg
+        });
+        allRules.push(buildRuleRecord({
+          id: `global-rule-${relNorm.replace(/[^a-zA-Z0-9_-]/g, '-')}`,
+          name: item.name,
+          displayName: item.relPath !== item.name ? `${relNorm} (Global)` : `${item.name} (Global)`,
+          physicalPath: item.fullPath,
+          source: 'global',
+          sourceLabel: 'Global (~/.gemini/config/rules)',
+          isGlobal: true,
+          isProtected: false
+        }, inspected, true, isExcl));
+      }
+    } catch (e) {
+      logDebug(`Error scanning global modular rules: ${e.message}`);
+    }
+  }
+
+  for (const ext of globalManifest.externalRuleFiles) {
+    const normKey = path.normalize(ext.fullPath).toLowerCase();
+    if (seenRulePaths.has(normKey)) continue;
+    seenRulePaths.add(normKey);
+    const isExcl = globalManifest.isExcluded(ext.fullPath, ext.name, ext.relPath);
+    const inspected = inspectRuleFile(ext.fullPath, {
+      requireTrigger: true,
+      isNestedDepth: false,
+      registeredInManifest: true
     });
+    allRules.push(buildRuleRecord({
+      id: `global-manifest-rule-${ext.relPath.replace(/[^a-zA-Z0-9_-]/g, '-')}`,
+      name: ext.name,
+      displayName: `${ext.relPath} (Global)`,
+      physicalPath: ext.fullPath,
+      source: 'global',
+      sourceLabel: ext.sourceLabel || 'Global (rules.json)',
+      isGlobal: true,
+      isProtected: false
+    }, inspected, true, isExcl));
   }
 
   // 2. Builtin rules (if any in builtin/rules or antigravity-ide/rules)
@@ -692,114 +1069,186 @@ function scanAllRules(workspaceRoots, plugins) {
           if (seenRulePaths.has(normKey)) continue;
           seenRulePaths.add(normKey);
 
-          let desc = '';
-          try {
-            const c = fs.readFileSync(item.fullPath, 'utf8');
-            const fm = parseFrontmatter(c);
-            desc = fm.description || 'Built-in Antigravity rule';
-          } catch (e) {}
-          allRules.push({
+          const inspected = inspectRuleFile(item.fullPath, {
+            requireTrigger: false,
+            fallbackDescription: 'Built-in Antigravity rule'
+          });
+          allRules.push(buildRuleRecord({
             id: `builtin-${item.name}`,
             name: item.name,
             displayName: `${item.name} (Built-in)`,
-            description: desc,
             physicalPath: item.fullPath,
             source: 'builtin',
             sourceLabel: 'Built-in',
             isBuiltin: true,
-            isProtected: true,
-            isEnabled: true
-          });
+            isProtected: true
+          }, inspected, true, false));
         }
       } catch (e) {}
     }
   }
 
-  // 3. Workspace project rules
+  // 3. Workspace project rules (walks up from wsRoot to git repository root per Antigravity spec)
   if (workspaceRoots && workspaceRoots.length > 0) {
     for (const wsRoot of workspaceRoots) {
       const wsName = path.basename(wsRoot);
+      const ancestorDirs = getAncestorDirsUpToRepoRoot(wsRoot);
 
-      // Root rule files in workspace (strictly AGENTS.md and GEMINI.md per Antigravity spec)
-      const rootRuleCandidates = ['AGENTS.md', 'GEMINI.md'];
-      for (const rFile of rootRuleCandidates) {
-        const fullP = path.join(wsRoot, rFile);
-        if (fs.existsSync(fullP)) {
-          const normKey = path.normalize(fullP).toLowerCase();
-          if (seenRulePaths.has(normKey)) continue;
-          seenRulePaths.add(normKey);
+      for (const ancDir of ancestorDirs) {
+        const ancLabel = path.normalize(ancDir).toLowerCase() === path.normalize(wsRoot).toLowerCase()
+          ? wsName
+          : `${wsName} ← ${path.basename(ancDir)}`;
 
-          let desc = '';
-          try {
-            const content = fs.readFileSync(fullP, 'utf8');
-            const fm = parseFrontmatter(content);
-            desc = fm.description || `Project rule in ${wsName}`;
-          } catch (e) {}
+        const customDirs = getWorkspaceCustomizationDirs(ancDir);
+        const checkDirs = customDirs.length > 0 ? customDirs : [path.join(ancDir, '.agents')];
 
-          allRules.push({
-            id: `ws-${wsName}-${rFile.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}`,
-            name: rFile,
-            displayName: `${rFile} (${wsName})`,
-            description: desc,
-            physicalPath: fullP,
-            source: 'workspace',
-            sourceLabel: wsName,
-            workspaceName: wsName,
-            isWorkspace: true,
-            isGlobal: false,
-            isProtected: false,
-            isEnabled: true
-          });
+        // Collect all rules.json manifests at this ancestor level
+        const levelManifests = [];
+        for (const cDir of checkDirs) {
+          const rJson = path.join(cDir, 'rules.json');
+          if (fs.existsSync(rJson)) {
+            levelManifests.push(parseRulesJsonManifest(rJson, ancDir));
+          }
         }
-      }
+        const rootRulesJson = path.join(ancDir, 'rules.json');
+        if (fs.existsSync(rootRulesJson)) {
+          levelManifests.push(parseRulesJsonManifest(rootRulesJson, ancDir));
+        }
 
-      // Customization directories in workspace (.agents, .agent, _agents, _agent)
-      const customDirs = getWorkspaceCustomizationDirs(wsRoot);
-      const checkDirs = customDirs.length > 0 ? customDirs : [path.join(wsRoot, '.agents')];
+        const isRegisteredInWs = (normP) => levelManifests.some((m) => m.registeredFiles.has(normP));
+        const isExcludedInWs = (fullP, fName, relN) =>
+          globalManifest.isExcluded(fullP, fName, relN) ||
+          levelManifests.some((m) => m.isExcluded(fullP, fName, relN));
 
-      for (const cDir of checkDirs) {
-        const wsRulesDir = path.join(cDir, 'rules');
-        if (fs.existsSync(wsRulesDir)) {
-          try {
-            const mdFiles = getMarkdownFilesRecursive(wsRulesDir);
-            for (const item of mdFiles) {
-              const normKey = path.normalize(item.fullPath).toLowerCase();
+        // 3A. Standalone root rule files (<dir>/AGENTS.md and <dir>/GEMINI.md)
+        const rootRuleCandidates = ['AGENTS.md', 'GEMINI.md'];
+        for (const rFile of rootRuleCandidates) {
+          const fullP = path.join(ancDir, rFile);
+          if (fs.existsSync(fullP)) {
+            const normKey = path.normalize(fullP).toLowerCase();
+            if (seenRulePaths.has(normKey)) continue;
+            seenRulePaths.add(normKey);
+
+            const inspected = inspectRuleFile(fullP, {
+              requireTrigger: false,
+              fallbackDescription: `Project rule in ${ancLabel}`
+            });
+            const isExcl = isExcludedInWs(fullP, rFile, rFile);
+            allRules.push(buildRuleRecord({
+              id: `ws-${ancLabel}-${rFile.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}`,
+              name: rFile,
+              displayName: `${rFile} (${ancLabel})`,
+              physicalPath: fullP,
+              source: 'workspace',
+              sourceLabel: ancLabel,
+              workspaceName: wsName,
+              isWorkspace: true,
+              isGlobal: false,
+              isProtected: false
+            }, inspected, true, isExcl));
+          }
+        }
+
+        // 3B. Customization directories (<dir>/.agents/AGENTS.md, GEMINI.md, and <dir>/.agents/rules/*.md)
+        for (const cDir of checkDirs) {
+          const baseFolder = path.basename(cDir);
+
+          for (const rFile of rootRuleCandidates) {
+            const cStandalone = path.join(cDir, rFile);
+            if (fs.existsSync(cStandalone)) {
+              const normKey = path.normalize(cStandalone).toLowerCase();
               if (seenRulePaths.has(normKey)) continue;
               seenRulePaths.add(normKey);
 
-              let desc = '';
-              try {
-                const c = fs.readFileSync(item.fullPath, 'utf8');
-                const fm = parseFrontmatter(c);
-                desc = fm.description || '';
-              } catch (e) {}
-
-              const baseFolder = path.basename(cDir);
-              const relNorm = item.relPath.replace(/\\/g, '/');
-              allRules.push({
-                id: `ws-${wsName}-${baseFolder}-${relNorm.replace(/[^a-zA-Z0-9_-]/g, '-')}`,
-                name: item.name,
-                displayName: item.relPath !== item.name ? `${item.relPath} (${wsName})` : `${item.name} (${wsName})`,
-                description: desc,
-                physicalPath: item.fullPath,
+              const inspected = inspectRuleFile(cStandalone, {
+                requireTrigger: false,
+                fallbackDescription: `Project rule in ${ancLabel}/${baseFolder}`
+              });
+              const isExcl = isExcludedInWs(cStandalone, rFile, rFile);
+              allRules.push(buildRuleRecord({
+                id: `ws-${ancLabel}-${baseFolder}-${rFile.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}`,
+                name: rFile,
+                displayName: `${baseFolder}/${rFile} (${ancLabel})`,
+                physicalPath: cStandalone,
                 source: 'workspace',
-                sourceLabel: wsName,
+                sourceLabel: ancLabel,
                 workspaceName: wsName,
                 isWorkspace: true,
                 isGlobal: false,
-                isProtected: false,
-                isEnabled: true
-              });
+                isProtected: false
+              }, inspected, true, isExcl));
             }
-          } catch (e) {
-            logDebug(`Error scanning rules in ${wsRulesDir}: ${e.message}`);
+          }
+
+          const wsRulesDir = path.join(cDir, 'rules');
+          if (fs.existsSync(wsRulesDir)) {
+            try {
+              const mdFiles = getMarkdownFilesRecursive(wsRulesDir);
+              for (const item of mdFiles) {
+                const normKey = path.normalize(item.fullPath).toLowerCase();
+                if (seenRulePaths.has(normKey)) continue;
+                seenRulePaths.add(normKey);
+
+                const relNorm = item.relPath.replace(/\\/g, '/');
+                const isNested = relNorm.includes('/');
+                const isReg = isRegisteredInWs(normKey);
+                const isExcl = isExcludedInWs(item.fullPath, item.name, relNorm);
+                const inspected = inspectRuleFile(item.fullPath, {
+                  requireTrigger: true,
+                  isNestedDepth: isNested,
+                  registeredInManifest: isReg
+                });
+
+                allRules.push(buildRuleRecord({
+                  id: `ws-${ancLabel}-${baseFolder}-${relNorm.replace(/[^a-zA-Z0-9_-]/g, '-')}`,
+                  name: item.name,
+                  displayName: item.relPath !== item.name ? `${relNorm} (${ancLabel})` : `${item.name} (${ancLabel})`,
+                  physicalPath: item.fullPath,
+                  source: 'workspace',
+                  sourceLabel: ancLabel,
+                  workspaceName: wsName,
+                  isWorkspace: true,
+                  isGlobal: false,
+                  isProtected: false
+                }, inspected, true, isExcl));
+              }
+            } catch (e) {
+              logDebug(`Error scanning rules in ${wsRulesDir}: ${e.message}`);
+            }
+          }
+        }
+
+        // 3C. External rules explicitly declared in workspace rules.json
+        for (const m of levelManifests) {
+          for (const ext of m.externalRuleFiles) {
+            const normKey = path.normalize(ext.fullPath).toLowerCase();
+            if (seenRulePaths.has(normKey)) continue;
+            seenRulePaths.add(normKey);
+            const isExcl = isExcludedInWs(ext.fullPath, ext.name, ext.relPath);
+            const inspected = inspectRuleFile(ext.fullPath, {
+              requireTrigger: true,
+              isNestedDepth: false,
+              registeredInManifest: true
+            });
+            allRules.push(buildRuleRecord({
+              id: `ws-${ancLabel}-manifest-${ext.relPath.replace(/[^a-zA-Z0-9_-]/g, '-')}`,
+              name: ext.name,
+              displayName: `${ext.relPath} (${ancLabel})`,
+              physicalPath: ext.fullPath,
+              source: 'workspace',
+              sourceLabel: `${ancLabel} (rules.json)`,
+              workspaceName: wsName,
+              isWorkspace: true,
+              isGlobal: false,
+              isProtected: false
+            }, inspected, true, isExcl));
           }
         }
       }
     }
   }
 
-  // 4. Plugin rules
+  // 4. Plugin rules (strictly exported from <plugin>/rules/)
   if (plugins && plugins.length > 0) {
     for (const p of plugins) {
       if (p.rules && p.rules.length > 0) {
@@ -808,6 +1257,7 @@ function scanAllRules(workspaceRoots, plugins) {
           if (seenRulePaths.has(normKey)) continue;
           seenRulePaths.add(normKey);
 
+          const isExcl = globalManifest.isExcluded(r.physicalPath, r.name, r.id);
           allRules.push({
             id: `plugin-${p.id}-${r.id}`,
             name: r.name,
@@ -820,11 +1270,66 @@ function scanAllRules(workspaceRoots, plugins) {
             pluginDisplayName: p.displayName || p.name,
             isPlugin: true,
             isGlobal: false,
-            isProtected: false,
-            isEnabled: p.isEnabled
+            isProtected: Boolean(p.isBuiltin || p.isProtected),
+            isEmpty: Boolean(r.isEmpty),
+            rawBytes: r.rawBytes || 0,
+            effectiveBytes: r.effectiveBytes || 0,
+            loadedBytes: r.loadedBytes || 0,
+            truncatedBytes: r.truncatedBytes || 0,
+            loadedPercent: typeof r.loadedPercent === 'number' ? r.loadedPercent : 100,
+            isTruncated: Boolean(r.isTruncated),
+            trigger: r.trigger || '',
+            invalidTriggerValue: r.invalidTriggerValue || '',
+            activationMode: r.activationMode || 'always_on',
+            globs: r.globs || '',
+            isSkippedByEngine: Boolean(r.isSkippedByEngine),
+            skipReason: r.skipReason || '',
+            includedPaths: r.includedPaths || [],
+            isExcludedByManifest: isExcl,
+            _scopeActive: Boolean(p.isEnabled)
           });
         }
       }
+    }
+  }
+
+  // 5. Link @[label](path) includes and finalize exact in-context window activation (`isEnabled`)
+  const includedByActiveRule = new Map();
+  const includedByAnyScopedRule = new Map();
+
+  for (const r of allRules) {
+    if (r.isEmpty || r.isSkippedByEngine || r.isExcludedByManifest) continue;
+    if (Array.isArray(r.includedPaths) && r.includedPaths.length > 0) {
+      for (const incP of r.includedPaths) {
+        const incKey = path.normalize(incP).toLowerCase();
+        if (!includedByAnyScopedRule.has(incKey)) {
+          includedByAnyScopedRule.set(incKey, r.displayName || r.name);
+        }
+        if (r._scopeActive && r.activationMode !== 'manual') {
+          includedByActiveRule.set(incKey, r.displayName || r.name);
+        }
+      }
+    }
+  }
+
+  for (const r of allRules) {
+    const normKey = path.normalize(r.physicalPath).toLowerCase();
+    const scopeActive = Boolean(r._scopeActive);
+    delete r._scopeActive;
+
+    r.scopeActive = scopeActive;
+    r.includedByRule = includedByActiveRule.get(normKey) || includedByAnyScopedRule.get(normKey) || '';
+    r.isInlinedViaInclude = Boolean(scopeActive && includedByActiveRule.has(normKey));
+    r.isManualOnly = r.activationMode === 'manual';
+
+    if (!scopeActive || r.isEmpty || r.isSkippedByEngine || r.isExcludedByManifest) {
+      r.isEnabled = false;
+    } else if (r.activationMode === 'manual') {
+      // Manual rules are never auto-loaded as standalone <RULE> blocks in the prompt window
+      // (they require explicit @mention, or their body is already inlined inside an active parent rule)
+      r.isEnabled = false;
+    } else {
+      r.isEnabled = true;
     }
   }
 
@@ -876,16 +1381,18 @@ function scanAllMcpServers(workspaceRoots, plugins) {
   const homeDir = os.homedir();
   const ideMcpPath = path.join(getAntigravityIdePath(), 'mcp_config.json');
   const geminiConfigMcp = path.join(homeDir, '.gemini', 'config', 'mcp_config.json');
+  const ideMode = isIdeRuntime();
 
-  // 1. Antigravity IDE Global MCP configuration (user's global editor MCP config)
-  parseMcpFile(ideMcpPath, 'global', 'Global', true, null, false, false);
-
-  // 2. ~/.gemini/config/mcp_config.json (if distinct and exists)
-  if (fs.existsSync(geminiConfigMcp) && geminiConfigMcp.toLowerCase() !== ideMcpPath.toLowerCase()) {
+  if (ideMode) {
+    parseMcpFile(ideMcpPath, 'global', 'Global (IDE)', true, null, false, false);
+    if (fs.existsSync(geminiConfigMcp) && geminiConfigMcp.toLowerCase() !== ideMcpPath.toLowerCase()) {
+      parseMcpFile(geminiConfigMcp, 'global', 'Global', true, null, false, false);
+    }
+  } else {
     parseMcpFile(geminiConfigMcp, 'global', 'Global', true, null, false, false);
   }
 
-  // 3. Builtin / System level (only if actually in builtin folder)
+  // 3. Builtin / System level (only if actually in active host's builtin folder)
   const builtinMcp = path.join(getBuiltinPath(), 'mcp_config.json');
   if (fs.existsSync(builtinMcp)) {
     parseMcpFile(builtinMcp, 'builtin', 'Built-in', true, null, true, true);
@@ -907,7 +1414,12 @@ function scanAllMcpServers(workspaceRoots, plugins) {
     for (const p of plugins) {
       const pPath = p.physicalPath || '';
       if (pPath) {
-        parseMcpFile(path.join(pPath, 'mcp_config.json'), 'plugin', p.displayName || p.name, p.isEnabled, p.id, false, false);
+        const primaryMcp = path.join(pPath, 'mcp_config.json');
+        const altMcp = path.join(pPath, 'mcp.json');
+        const targetMcpFile = fs.existsSync(primaryMcp) ? primaryMcp : (fs.existsSync(altMcp) ? altMcp : null);
+        if (targetMcpFile) {
+          parseMcpFile(targetMcpFile, 'plugin', p.displayName || p.name, p.isEnabled, p.id, Boolean(p.isBuiltin || p.isProtected), Boolean(p.isBuiltin));
+        }
       }
     }
   }
@@ -975,7 +1487,9 @@ function scanAllHooks(workspaceRoots, plugins) {
   const homeDir = os.homedir();
   parseHooksFile(path.join(homeDir, '.gemini', 'config', 'hooks.json'), 'global', 'Global', true, null, false, false);
   parseHooksFile(path.join(getBuiltinPath(), 'hooks.json'), 'builtin', 'Built-in', true, null, true, true);
-  parseHooksFile(path.join(getAntigravityIdePath(), 'hooks.json'), 'builtin', 'IDE Config', true, null, true, true);
+  if (isIdeRuntime()) {
+    parseHooksFile(path.join(getAntigravityIdePath(), 'hooks.json'), 'builtin', 'IDE Config', true, null, true, true);
+  }
 
   if (workspaceRoots && workspaceRoots.length > 0) {
     for (const wsRoot of workspaceRoots) {
@@ -993,7 +1507,7 @@ function scanAllHooks(workspaceRoots, plugins) {
     for (const p of plugins) {
       const pPath = p.physicalPath || '';
       if (pPath) {
-        parseHooksFile(path.join(pPath, 'hooks.json'), 'plugin', p.displayName || p.name, p.isEnabled, p.id, false, false);
+        parseHooksFile(path.join(pPath, 'hooks.json'), 'plugin', p.displayName || p.name, p.isEnabled, p.id, Boolean(p.isBuiltin || p.isProtected), Boolean(p.isBuiltin));
       }
     }
   }
@@ -1159,84 +1673,287 @@ function getConnectedFolders(workspaceRoots = []) {
 }
 
 let _cachedLiveContext = null;
+let _cachedCliPlugins = null;
 
-function scanIdeLiveContext(forceRefresh = false) {
+function queryAgyCliPlugins(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && _cachedCliPlugins && (now - _cachedCliPlugins.timestamp < 5000)) {
+    return _cachedCliPlugins.data;
+  }
+  const homeBin = path.join(os.homedir(), '.gemini', 'bin', process.platform === 'win32' ? 'agy.exe' : 'agy');
+  const candidates = fs.existsSync(homeBin) ? [homeBin, 'agy'] : ['agy'];
+
+  for (const bin of candidates) {
+    try {
+      const stdout = execFileSync(bin, ['plugin', 'list', '--json'], {
+        encoding: 'utf8',
+        timeout: 1800,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore']
+      });
+      const parsed = JSON.parse(stdout);
+      if (Array.isArray(parsed)) {
+        _cachedCliPlugins = { timestamp: now, data: parsed };
+        return parsed;
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
+function collectConfigHealthWarnings(workspaceRoots = []) {
+  const warnings = [];
+  const checkConfig = (cfgPath, label) => {
+    if (!cfgPath || !fs.existsSync(cfgPath)) return;
+    const cfg = readJsonConfigFile(cfgPath);
+    const baseDir = getConfigResolutionBaseDir(cfgPath);
+    for (const entry of cfg.entries || []) {
+      const rawP = typeof entry === 'string' ? entry : entry.path;
+      if (!rawP) continue;
+      const resolved = resolveJsonConfigPath(rawP, baseDir);
+      if (!fs.existsSync(resolved)) {
+        warnings.push({
+          type: 'missing_path',
+          scope: label,
+          configPath: cfgPath,
+          entryPath: rawP,
+          resolvedPath: resolved
+        });
+        continue;
+      }
+      if (typeof entry === 'object' && Array.isArray(entry.exclude)) {
+        for (const pat of entry.exclude) {
+          const s = String(pat || '').trim();
+          if (!s || /[*?^$\[\]()+|\\]/.test(s)) continue;
+          if (!fs.existsSync(path.join(resolved, s))) {
+            warnings.push({
+              type: 'orphan_exclude',
+              scope: label,
+              configPath: cfgPath,
+              entryPath: resolved,
+              pattern: s
+            });
+          }
+        }
+      }
+    }
+  };
+
+  checkConfig(getGlobalPluginsJsonPath(), 'Global plugins.json');
+  checkConfig(getGlobalSkillsJsonPath(), 'Global skills.json');
+  for (const wsRoot of workspaceRoots || []) {
+    if (!wsRoot) continue;
+    const wsName = path.basename(wsRoot);
+    checkConfig(getWorkspacePluginConfigPath(wsRoot), `${wsName} plugins.json`);
+    checkConfig(getWorkspaceSkillConfigPath(wsRoot), `${wsName} skills.json`);
+  }
+  return warnings;
+}
+
+function scanIdeLiveContext(forceRefresh = false, workspaceRoots = [], precomputedData = null, targetOverride = null) {
   try {
+    const ideMode = isIdeRuntime(targetOverride);
+    const targetKey = ideMode ? 'ide' : 'desktop';
     const now = Date.now();
-    if (!forceRefresh && _cachedLiveContext && (now - (_cachedLiveContext.timestamp || 0) < 2000)) {
+    if (!forceRefresh && _cachedLiveContext && _cachedLiveContext.targetKey === targetKey && (now - (_cachedLiveContext.timestamp || 0) < 2000)) {
       return _cachedLiveContext.result;
     }
 
-    const candidateDirs = [
-      path.join(os.homedir(), '.gemini', 'antigravity-ide', 'conversations'),
-      path.join(os.homedir(), '.gemini', 'antigravity', 'conversations')
-    ];
+    let conversationId = null;
+    let updatedAt = 0;
+    let activeModel = null;
+    let lastInputTokens = null;
 
-    let latestFile = null;
-    let maxMtime = 0;
+    // 1A. Check brain/<uuid>/.system_generated/logs/transcript.jsonl for the active host
+    const brainDir = ideMode
+      ? path.join(os.homedir(), '.gemini', 'antigravity-ide', 'brain')
+      : path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
 
-    for (const convDir of candidateDirs) {
-      if (!fs.existsSync(convDir)) continue;
+    if (fs.existsSync(brainDir)) {
       try {
-        const files = fs.readdirSync(convDir);
-        for (const file of files) {
-          if (!file.endsWith('.db')) continue;
-          const fullPath = path.join(convDir, file);
+        const entries = fs.readdirSync(brainDir, { withFileTypes: true });
+        let latestTranscript = null;
+        for (const ent of entries) {
+          if (!ent.isDirectory() || ent.name === 'tempmediaStorage') continue;
+          const tPath = path.join(brainDir, ent.name, '.system_generated', 'logs', 'transcript.jsonl');
+          if (fs.existsSync(tPath)) {
+            try {
+              const st = fs.statSync(tPath);
+              if (st.mtimeMs > updatedAt) {
+                updatedAt = st.mtimeMs;
+                conversationId = ent.name;
+                latestTranscript = { path: tPath, size: st.size };
+              }
+            } catch (_) {}
+          }
+        }
+
+        if (latestTranscript && latestTranscript.size > 0) {
+          const readLen = Math.min(latestTranscript.size, 65536);
+          let fd = null;
           try {
-            const stat = fs.statSync(fullPath);
-            if (stat.mtimeMs > maxMtime) {
-              maxMtime = stat.mtimeMs;
-              latestFile = fullPath;
+            fd = fs.openSync(latestTranscript.path, 'r');
+            const buf = Buffer.alloc(readLen);
+            fs.readSync(fd, buf, 0, readLen, Math.max(0, latestTranscript.size - readLen));
+            const lines = buf.toString('utf8').split('\n').filter(Boolean);
+            for (let i = lines.length - 1; i >= 0; i--) {
+              try {
+                const obj = JSON.parse(lines[i]);
+                if (obj && obj.model && !activeModel) activeModel = obj.model;
+                if (obj && typeof obj.input_tokens === 'number' && lastInputTokens === null) {
+                  lastInputTokens = obj.input_tokens + (typeof obj.cache_read_tokens === 'number' ? obj.cache_read_tokens : 0);
+                }
+                if (activeModel && lastInputTokens !== null) break;
+              } catch (_) {}
             }
-          } catch (_) {}
+          } finally {
+            if (fd !== null) {
+              try { fs.closeSync(fd); } catch (_) {}
+            }
+          }
         }
       } catch (_) {}
     }
 
-    if (!latestFile) {
-      return { available: false };
-    }
-
-    if (!forceRefresh && _cachedLiveContext && _cachedLiveContext.dbPath === latestFile && _cachedLiveContext.mtimeMs === maxMtime) {
-      _cachedLiveContext.timestamp = now;
-      return _cachedLiveContext.result;
-    }
-
-    const stat = fs.statSync(latestFile);
-    const readSize = Math.min(stat.size, 4 * 1024 * 1024);
-    let fd = null;
-    let buf = null;
-    try {
-      fd = fs.openSync(latestFile, 'r');
-      buf = Buffer.alloc(readSize);
-      fs.readSync(fd, buf, 0, readSize, Math.max(0, stat.size - readSize));
-    } finally {
-      if (fd !== null) {
-        try { fs.closeSync(fd); } catch (_) {}
+    // 1B. In IDE mode, also inspect ~/.gemini/antigravity-ide/conversations/*.db if newer
+    if (ideMode) {
+      const ideConvDir = path.join(os.homedir(), '.gemini', 'antigravity-ide', 'conversations');
+      if (fs.existsSync(ideConvDir)) {
+        try {
+          const files = fs.readdirSync(ideConvDir);
+          for (const file of files) {
+            if (!file.endsWith('.db') && !file.endsWith('.done')) continue;
+            const fullP = path.join(ideConvDir, file);
+            try {
+              const st = fs.statSync(fullP);
+              if (st.mtimeMs > updatedAt) {
+                updatedAt = st.mtimeMs;
+                conversationId = file.replace(/^\./, '').replace(/\.(db|done)$/, '');
+              }
+            } catch (_) {}
+          }
+        } catch (_) {}
       }
     }
 
-    const content = buf ? buf.toString('utf8') : '';
+    // 2. Gather deterministic active context for the target host
+    let plugins = precomputedData && Array.isArray(precomputedData.plugins) ? precomputedData.plugins : null;
+    let skills = precomputedData && Array.isArray(precomputedData.skills) ? precomputedData.skills : null;
+    let rules = precomputedData && Array.isArray(precomputedData.rules) ? precomputedData.rules : null;
+    let mcpServers = precomputedData && Array.isArray(precomputedData.mcpServers) ? precomputedData.mcpServers : null;
 
-    const pluginMatches = [...content.matchAll(/#\s+([a-zA-Z0-9_-]+)\s+\(file:\/\/\/[^\n\r]*?\/plugins\/([a-zA-Z0-9_-]+)\)/g)];
-    const activePlugins = [...new Set(pluginMatches.map(m => m[1]))];
+    if (!plugins || !skills) {
+      const globalPlugins = scanPlugins(getActivePluginsPath(), workspaceRoots, targetKey);
+      const builtinPlugins = scanBuiltinPlugins(workspaceRoots, targetKey);
+      const seenP = new Set([
+        ...globalPlugins.map(p => path.normalize(p.physicalPath).toLowerCase()),
+        ...builtinPlugins.map(p => path.normalize(p.physicalPath).toLowerCase())
+      ]);
+      const localPlugins = scanLocalPlugins(workspaceRoots, seenP, targetKey);
+      plugins = [...globalPlugins, ...localPlugins, ...builtinPlugins];
 
-    const skillMatches = [...content.matchAll(/-\s+([a-zA-Z0-9_-]+)\s+\([^)]*?SKILL\.md\)/g)];
-    const activeSkills = [...new Set(skillMatches.map(m => m[1]))];
+      const bSkills = scanBuiltinSkills(targetKey);
+      const gSkills = scanSkills(getActiveSkillsPath(), workspaceRoots);
+      const seenS = new Set([
+        ...bSkills.map(s => path.normalize(s.physicalPath).toLowerCase()),
+        ...gSkills.map(s => path.normalize(s.physicalPath).toLowerCase())
+      ]);
+      const lSkills = scanLocalSkills(workspaceRoots, seenS);
+      const pSkills = [];
+      for (const p of plugins) {
+        for (const s of p.skills || []) {
+          pSkills.push({ ...s, isPlugin: true, isEnabled: p.isEnabled });
+        }
+      }
+      skills = [...gSkills, ...lSkills, ...bSkills, ...pSkills];
+      rules = scanAllRules(workspaceRoots, plugins);
+      mcpServers = scanAllMcpServers(workspaceRoots, plugins);
+    }
+
+    // Enrich with cached ground-truth verification from `agy` CLI (`plugin list --json` & `plugin validate --json`)
+    const oracleResult = engineOracle.applyEngineOracleToData({ plugins, skills, rules, mcpServers }, targetKey);
+
+    const cliPlugins = (!ideMode && forceRefresh)
+      ? queryAgyCliPlugins(true)
+      : (!ideMode && _cachedCliPlugins ? _cachedCliPlugins.data : null);
+    const enabledPlugins = (plugins || []).filter(p => p.isEnabled);
+    const activePlugins = enabledPlugins.map(p => p.rawId || p.id || p.name);
+
+    const enabledSkills = (skills || []).filter(s => s.isEnabled && !s.isSkippedByEngine);
+    const promptSkills = ideMode ? enabledSkills : enabledSkills.filter(s => !s.disableModelInvocation);
+    const manualOnlySkills = ideMode ? [] : enabledSkills.filter(s => s.disableModelInvocation);
+
+    const activeRules = (rules || []).filter(r => r.isEnabled);
+    const alwaysOnActiveRules = activeRules.filter(r => !r.isBuiltin && (r.activationMode === 'always_on' || !r.activationMode));
+    const rulesLoadedBytes = alwaysOnActiveRules.reduce((acc, r) => acc + (r.loadedBytes || 0), 0);
+    const rulesEstimatedTokens = Math.ceil(rulesLoadedBytes / 4);
+    const rulesOverBudget = rulesEstimatedTokens > RULES_AGGREGATE_TOKEN_BUDGET;
+    const truncatedRulesCount = activeRules.filter(r => r.isTruncated).length;
+    const skippedRulesCount = (rules || []).filter(r => r.isSkippedByEngine && r.scopeActive !== false).length;
+    const manualRulesCount = (rules || []).filter(r => r.isManualOnly && r.scopeActive !== false).length;
+
+    const activeMcp = (mcpServers || []).filter(m => m.isEnabled);
+    const configWarnings = collectConfigHealthWarnings(workspaceRoots);
+
+    // Flag plugins whose config.json (Desktop 2.0) and plugin.json (IDE) states diverge
+    for (const p of plugins || []) {
+      if (p.crossHostMismatch && p.source === 'global') {
+        configWarnings.push({
+          type: 'cross_host_mismatch',
+          scope: 'IDE ↔ 2.0',
+          pluginName: p.displayName || p.name || p.id
+        });
+      }
+    }
+
+    // Surface any toggle/scanner divergences against `agy` CLI engine
+    for (const div of oracleResult.divergences || []) {
+      configWarnings.push({
+        type: div.type,
+        scope: 'Scanner ↔ agy',
+        pluginName: div.itemName,
+        reason: div.reason
+      });
+    }
+
+    if (rulesOverBudget) {
+      configWarnings.push({
+        type: 'rules_budget_exceeded',
+        scope: 'Rules Budget',
+        estimatedTokens: rulesEstimatedTokens,
+        budgetTokens: RULES_AGGREGATE_TOKEN_BUDGET
+      });
+    }
 
     const result = {
       available: true,
-      dbPath: latestFile,
-      conversationId: path.basename(latestFile, '.db'),
-      updatedAt: maxMtime,
+      runtimeTarget: targetKey,
+      conversationId: conversationId || null,
+      updatedAt: updatedAt || now,
+      activeModel,
+      lastInputTokens,
+      cliVerified: Boolean(oracleResult.cliAvailable || Array.isArray(cliPlugins)),
       activePlugins,
-      skillsCount: activeSkills.length,
-      skillsSample: activeSkills.slice(0, 10)
+      skillsCount: promptSkills.length,
+      manualOnlySkillsCount: manualOnlySkills.length,
+      rulesCount: activeRules.length,
+      rulesLoadedBytes,
+      rulesEstimatedTokens,
+      rulesTokenBudget: RULES_AGGREGATE_TOKEN_BUDGET,
+      rulesPerFileByteLimit: RULE_PER_FILE_BYTE_LIMIT,
+      rulesOverBudget,
+      truncatedRulesCount,
+      skippedRulesCount,
+      manualRulesCount,
+      mcpCount: activeMcp.length,
+      skillsSample: promptSkills.slice(0, 12).map(s => s.name || s.id),
+      engineDivergences: oracleResult.divergences || [],
+      engineFindings: oracleResult.findings || [],
+      configWarnings
     };
 
     _cachedLiveContext = {
-      dbPath: latestFile,
-      mtimeMs: maxMtime,
+      targetKey,
       timestamp: now,
       result
     };
@@ -1252,6 +1969,7 @@ module.exports = {
   scanConflicts,
   scanPlugins,
   scanLocalPlugins,
+  scanBuiltinPlugins,
   scanSkills,
   scanLocalSkills,
   scanBuiltinSkills,

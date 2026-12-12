@@ -20,9 +20,15 @@
     "antigravity",
     "plugin-manager",
     "skill-manager",
-    "plugins",
+    "ai-context",
+    "context-management",
+    "mcp",
+    "mcp-server",
     "skills",
-    "context-management"
+    "plugins",
+    "rules",
+    "workflows",
+    "ai-agent"
   ],
   "activationEvents": [
     "onStartupFinished"

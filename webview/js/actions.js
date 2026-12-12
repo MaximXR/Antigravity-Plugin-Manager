@@ -232,3 +232,96 @@ function openExternalUrl(url, event) {
   });
 }
 window.openExternalUrl = openExternalUrl;
+
+function toggleSkillFileMark(skillId, physicalPath, markName, checked) {
+  if (!physicalPath) return;
+  setSyncingState(1500);
+  if (skillId) trackItemLoading(skillId);
+  const patch = {};
+  if (markName === 'model') patch.model = !!checked;
+  if (markName === 'user') patch.user = !!checked;
+  vscode.postMessage({
+    command: 'updateSkillMarks',
+    id: skillId || '',
+    physicalPath: physicalPath,
+    patch: patch
+  });
+}
+window.toggleSkillFileMark = toggleSkillFileMark;
+
+function setDshMcpMode(setId, scope, mode, writeToFile = false, physicalPath = '', mcpConfigFile = '') {
+  setSyncingState(1500);
+  vscode.postMessage({
+    command: 'setDshMcpMode',
+    setId: setId,
+    scope: scope,
+    mode: mode,
+    writeToFile: !!writeToFile,
+    physicalPath: physicalPath || '',
+    mcpConfigFile: mcpConfigFile || '',
+    workspaceRoot: getActiveWorkspaceRoot()
+  });
+}
+window.setDshMcpMode = setDshMcpMode;
+
+function toggleDshSourceNewStatus(folderPath, enableNew) {
+  if (!folderPath) return;
+  setSyncingState(1200);
+  vscode.postMessage({
+    command: 'setDshSourceNewStatus',
+    folderPath: folderPath,
+    enableNew: !!enableNew
+  });
+}
+window.toggleDshSourceNewStatus = toggleDshSourceNewStatus;
+
+function changeDshDefaultMcpMode(mode) {
+  if (!mode) return;
+  setDshMcpMode('*', 'default', mode, false);
+}
+window.changeDshDefaultMcpMode = changeDshDefaultMcpMode;
+
+function openDshChatToolsModal(ev) {
+  if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+  vscode.postMessage({ command: 'dshOpenChatTools' });
+}
+window.openDshChatToolsModal = openDshChatToolsModal;
+
+function openDshCreateMcpModal(ev) {
+  if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+  vscode.postMessage({ command: 'dshOpenCreateMcpModal' });
+}
+window.openDshCreateMcpModal = openDshCreateMcpModal;
+
+function updateDshThemeButtonLabel() {
+  const txtEl = document.getElementById('btn-dsh-theme-text');
+  if (!txtEl) return;
+  const cur = (typeof window !== 'undefined' && window.DSH_PANEL_THEME) || dshPanelTheme || 'dsh';
+  txtEl.textContent = cur === 'native'
+    ? t('dshThemeDarkBtn', 'Тема: Dark')
+    : t('dshThemeAutoBtn', 'Тема: Авто DSH');
+}
+window.updateDshThemeButtonLabel = updateDshThemeButtonLabel;
+
+function toggleDshPanelTheme(ev) {
+  if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+  const cur = (typeof window !== 'undefined' && window.DSH_PANEL_THEME) || dshPanelTheme || 'dsh';
+  const next = cur === 'native' ? 'dsh' : 'native';
+  dshPanelTheme = next;
+  if (typeof window !== 'undefined') window.DSH_PANEL_THEME = next;
+  document.documentElement.setAttribute('data-dsh-theme', next);
+  if (next === 'native') {
+    document.documentElement.style.colorScheme = 'dark';
+    document.documentElement.removeAttribute('data-dsh-light');
+  }
+  updateDshThemeButtonLabel();
+  vscode.postMessage({ command: 'dshTogglePanelTheme', theme: next });
+}
+window.toggleDshPanelTheme = toggleDshPanelTheme;
+
+function restartDshMcpServer(serverKey) {
+  if (!serverKey) return;
+  setSyncingState(1800);
+  vscode.postMessage({ command: 'dshRestartMcp', server: serverKey });
+}
+window.restartDshMcpServer = restartDshMcpServer;

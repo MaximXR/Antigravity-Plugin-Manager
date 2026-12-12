@@ -1,0 +1,81 @@
+{
+  "name": "@maximxr/dsh-project-sets",
+  "version": "1.2.28-dev",
+  "description": "Unified AI Skill & Plugin Manager for DeepSeek Harness: per-project capability sets (rules, skills, and cache-stable shared Host MCP pool with Lazy/Brief/Eager modes & chat tool context inspector).",
+  "private": false,
+  "publishConfig": {
+    "access": "public"
+  },
+  "license": "MIT",
+  "type": "module",
+  "author": "MaximXR (https://github.com/MaximXR)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MaximXR/Antigravity-Plugin-Manager.git",
+    "directory": "dsh"
+  },
+  "icon": "./icon.svg",
+  "keywords": [
+    "dsh-plugin",
+    "project-sets",
+    "plugin-manager",
+    "skill-manager",
+    "mcp",
+    "mcp-pool",
+    "lazy-mcp",
+    "skills",
+    "rules",
+    "antigravity",
+    "плагины проекта",
+    "менеджер плагинов",
+    "навыки",
+    "пул mcp"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "prepack": "node build.mjs",
+    "test": "node verify-state-dir.mjs && node verify-mcp-pool.mjs && node verify-panel-render.mjs && node verify-store-skills.mjs"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "host/*.js",
+    "client.js",
+    "vendor/**",
+    "cordis.patch.yml",
+    "pick-folder.ps1",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-model-selection",
+        "@deepseek-ai/dsh-client-ui-context-menu",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-api-workspace-controller"
+      ]
+    }
+  }
+}

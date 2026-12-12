@@ -212,6 +212,33 @@ function attachEventListeners() {
     triggerCheckUpdates(e.currentTarget);
   });
 
+  // Quick Dismiss for Live Context Modal (backdrop pointerdown guard + Escape)
+  const liveModalEl = document.getElementById('live-context-modal');
+  if (liveModalEl) {
+    let backdropPointerDown = false;
+    liveModalEl.addEventListener('pointerdown', (e) => {
+      backdropPointerDown = (e.target === liveModalEl);
+    });
+    liveModalEl.addEventListener('click', (e) => {
+      if (backdropPointerDown && e.target === liveModalEl) {
+        closeLiveContextModal();
+      }
+      backdropPointerDown = false;
+    });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      const lm = document.getElementById('live-context-modal');
+      if (lm && lm.style.display !== 'none') {
+        closeLiveContextModal();
+      }
+    }
+  });
+
+  if (typeof renderEnvironmentSidebar === 'function') {
+    try { renderEnvironmentSidebar(); } catch (_) {}
+  }
+
   // Request initial data from backend if not received yet
   try {
     vscode.postMessage({ command: 'ready' });

@@ -388,9 +388,13 @@ function collectContextData(env, services = null) {
   const workspaceRoots = [env.projectDir];
 
   const globalPlugins = s.scanners.scanPlugins(activePluginsPath, workspaceRoots);
-  const seenPluginPaths = new Set(globalPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase()));
+  const builtinPlugins = s.scanners.scanBuiltinPlugins ? s.scanners.scanBuiltinPlugins(workspaceRoots) : [];
+  const seenPluginPaths = new Set([
+    ...globalPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase()),
+    ...builtinPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase())
+  ]);
   const localPlugins = s.scanners.scanLocalPlugins(workspaceRoots, seenPluginPaths);
-  const plugins = [...globalPlugins, ...localPlugins];
+  const plugins = [...globalPlugins, ...localPlugins, ...builtinPlugins];
 
   const builtinSkills = s.scanners.scanBuiltinSkills();
   const globalSkills = s.scanners.scanSkills(activeSkillsPath, workspaceRoots);

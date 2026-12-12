@@ -1,12 +1,37 @@
 let vscode;
+let _detectedRuntimeTarget = 'desktop';
 try {
   vscode = require('vscode');
+  _detectedRuntimeTarget = 'ide';
 } catch (e) {
   vscode = require('./vscodeShim');
+  _detectedRuntimeTarget = 'desktop';
+}
+let _runtimeTargetOverride = null;
+
+function getRuntimeTarget() {
+  return _runtimeTargetOverride || _detectedRuntimeTarget;
+}
+
+function setRuntimeTarget(target) {
+  if (target === 'ide' || target === 'desktop' || target === 'dsh' || target === null) {
+    _runtimeTargetOverride = target;
+  }
+}
+
+function isIdeRuntime(targetOverride = null) {
+  const t = targetOverride || getRuntimeTarget();
+  return t === 'ide';
+}
+
+function isDshRuntime(targetOverride = null) {
+  const t = targetOverride || getRuntimeTarget();
+  return t === 'dsh';
 }
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const sharedArtifactCore = require('./shared-core/index.cjs');
 
 let translationsModule;
 try {
@@ -81,12 +106,55 @@ function getStorageSubpath(storagePath, category) {
   return path.join(storagePath, category);
 }
 
-function getBuiltinPath() {
-  return path.join(os.homedir(), '.gemini', 'antigravity-ide', 'builtin');
+function getBuiltinPaths(targetOverride = null) {
+  const home = os.homedir();
+  const ideBuiltin = path.join(home, '.gemini', 'antigravity-ide', 'builtin');
+  const appBuiltin = path.join(home, '.gemini', 'antigravity', 'builtin');
+  const candidates = isIdeRuntime(targetOverride)
+    ? [ideBuiltin, appBuiltin]
+    : [appBuiltin, ideBuiltin];
+  const existing = candidates.filter(p => fs.existsSync(p));
+  return existing.length > 0 ? existing : [candidates[0]];
+}
+
+function getBuiltinPath(targetOverride = null) {
+  return getBuiltinPaths(targetOverride)[0];
 }
 
 function getAntigravityIdePath() {
   return path.join(os.homedir(), '.gemini', 'antigravity-ide');
+}
+
+// Strict directory boundary helpers (prevents E:\AI\plugins matching E:\AI\plugins-corp)
+function isSubpathOf(childPath, parentPath) {
+  if (!childPath || !parentPath) return false;
+  const normChild = path.normalize(String(childPath).trim()).replace(/[\\/]+$/, '').toLowerCase();
+  const normParent = path.normalize(String(parentPath).trim()).replace(/[\\/]+$/, '').toLowerCase();
+  if (!normChild || !normParent || normChild === normParent) return false;
+  const sep = path.sep.toLowerCase();
+  return normChild.startsWith(normParent + sep);
+}
+
+function isSameOrSubpathOf(targetPath, parentPath) {
+  if (!targetPath || !parentPath) return false;
+  const normTarget = path.normalize(String(targetPath).trim()).replace(/[\\/]+$/, '').toLowerCase();
+  const normParent = path.normalize(String(parentPath).trim()).replace(/[\\/]+$/, '').toLowerCase();
+  if (!normTarget || !normParent) return false;
+  if (normTarget === normParent) return true;
+  const sep = path.sep.toLowerCase();
+  return normTarget.startsWith(normParent + sep);
+}
+
+// Per Antigravity spec, relative paths in .agents/plugins.json or .agents/skills.json
+// resolve against the workspace root (parent of .agents), not inside .agents itself.
+function getConfigResolutionBaseDir(configPath) {
+  if (!configPath) return '';
+  const dir = path.dirname(configPath);
+  const base = path.basename(dir).toLowerCase();
+  if (base === '.agents' || base === '.agent' || base === '_agents' || base === '_agent') {
+    return path.dirname(dir);
+  }
+  return dir;
 }
 
 // Recursive directory copier (fallback for EXDEV cross-drive movement)
@@ -555,6 +623,183 @@ function getWorkspaceCustomizationDirs(wsRoot) {
   return found;
 }
 
+// Walk from workspace folder up to git repository root (inclusive), ordered from repo root -> workspace folder
+function getAncestorDirsUpToRepoRoot(wsRoot) {
+  if (!wsRoot || !fs.existsSync(wsRoot)) return [];
+  const chain = [];
+  let curr = path.resolve(wsRoot);
+  let foundGit = false;
+  while (curr) {
+    chain.push(curr);
+    if (fs.existsSync(path.join(curr, '.git'))) {
+      foundGit = true;
+      break;
+    }
+    const parent = path.dirname(curr);
+    if (!parent || parent === curr) break;
+    curr = parent;
+  }
+  // Per Antigravity spec: if the workspace folder isn't inside a repository, check only the workspace folder
+  if (!foundGit) {
+    return [path.resolve(wsRoot)];
+  }
+  return chain;
+}
+
+const RULE_PER_FILE_BYTE_LIMIT = 24000;
+const RULES_AGGREGATE_TOKEN_BUDGET = 20000;
+const VALID_RULE_TRIGGERS = new Set(['always_on', 'model_decision', 'glob', 'manual']);
+
+/**
+ * Inspects a rule Markdown file using exact Antigravity 2.0 loader semantics:
+ * - Expands @[label](path) file includes (stripping included frontmatter) to compute effective byte size
+ * - Checks the 24,000-byte per-file truncation cap
+ * - Validates YAML frontmatter trigger modes (always_on, model_decision, glob, manual)
+ * - Detects 1-level scan depth skips when nested in subdirectories without rules.json registration
+ */
+function inspectRuleFile(filePath, options = {}) {
+  const {
+    requireTrigger = false,
+    isNestedDepth = false,
+    registeredInManifest = false,
+    fallbackDescription = ''
+  } = options;
+
+  const baseName = path.basename(filePath);
+  const baseLower = baseName.toLowerCase();
+  const isStandaloneAgentFile = baseLower === 'agents.md' || baseLower === 'gemini.md';
+
+  let content = '';
+  try {
+    content = fs.readFileSync(filePath, 'utf8');
+  } catch (_) {}
+
+  const isEmpty = content.trim().length === 0;
+  const rawBytes = Buffer.byteLength(content, 'utf8');
+  const includedPaths = [];
+
+  // Expand @[label](path) includes (1 level) for accurate 24,000-byte cap calculation
+  let expandedContent = content;
+  if (!isEmpty && content.includes('@[')) {
+    const ruleDir = path.dirname(filePath);
+    expandedContent = content.replace(/@\[([^\]]*)\]\(([^)]+)\)/g, (fullMatch, _label, rawTarget) => {
+      const target = String(rawTarget || '').trim();
+      if (!target || /^https?:\/\//i.test(target)) return fullMatch;
+      let resolvedInc = target;
+      if (target === '~' || target.startsWith('~/') || target.startsWith('~\\')) {
+        resolvedInc = path.join(os.homedir(), target.slice(1));
+      } else if (!path.isAbsolute(target)) {
+        resolvedInc = path.resolve(ruleDir, target);
+      }
+      try {
+        if (
+          fs.existsSync(resolvedInc) &&
+          path.normalize(resolvedInc).toLowerCase() !== path.normalize(filePath).toLowerCase() &&
+          fs.statSync(resolvedInc).isFile()
+        ) {
+          includedPaths.push(path.normalize(resolvedInc));
+          const incRaw = fs.readFileSync(resolvedInc, 'utf8');
+          const incBody = incRaw.replace(/^\s*---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
+          return incBody;
+        }
+      } catch (_) {}
+      return fullMatch;
+    });
+  }
+
+  const effectiveBytes = isEmpty ? 0 : Buffer.byteLength(expandedContent, 'utf8');
+  const isTruncated = !isEmpty && effectiveBytes > RULE_PER_FILE_BYTE_LIMIT;
+  const loadedBytes = isEmpty ? 0 : Math.min(effectiveBytes, RULE_PER_FILE_BYTE_LIMIT);
+  const truncatedBytes = isTruncated ? (effectiveBytes - RULE_PER_FILE_BYTE_LIMIT) : 0;
+  const loadedPercent = (!isEmpty && effectiveBytes > 0)
+    ? Math.max(1, Math.min(100, Math.round((loadedBytes / effectiveBytes) * 100)))
+    : 100;
+
+  const fm = parseFrontmatter(content);
+  const rawTrigger = fm.trigger ? String(fm.trigger).trim() : '';
+  const globs = fm.globs ? String(fm.globs).trim() : (fm.glob ? String(fm.glob).trim() : '');
+
+  let isSkippedByEngine = false;
+  let skipReason = '';
+  let activationMode = 'always_on';
+
+  if (isNestedDepth && !registeredInManifest) {
+    isSkippedByEngine = true;
+    skipReason = 'nested_depth';
+  }
+
+  if (isStandaloneAgentFile) {
+    if (rawTrigger && VALID_RULE_TRIGGERS.has(rawTrigger)) {
+      activationMode = rawTrigger;
+    } else {
+      activationMode = 'always_on';
+    }
+  } else if (requireTrigger) {
+    if (!rawTrigger) {
+      if (!isSkippedByEngine) {
+        isSkippedByEngine = true;
+        skipReason = 'missing_trigger';
+      }
+      activationMode = 'none';
+    } else if (!VALID_RULE_TRIGGERS.has(rawTrigger)) {
+      if (!isSkippedByEngine) {
+        isSkippedByEngine = true;
+        skipReason = 'invalid_trigger';
+      }
+      activationMode = 'none';
+    } else {
+      activationMode = rawTrigger;
+      if (rawTrigger === 'glob' && !globs && !isSkippedByEngine) {
+        isSkippedByEngine = true;
+        skipReason = 'missing_globs';
+      } else if (rawTrigger === 'model_decision' && !fm.description && !isSkippedByEngine) {
+        isSkippedByEngine = true;
+        skipReason = 'missing_description';
+      }
+    }
+  } else if (rawTrigger && VALID_RULE_TRIGGERS.has(rawTrigger)) {
+    activationMode = rawTrigger;
+  }
+
+  let description = '';
+  if (isEmpty) {
+    description = 'Empty rule file (0 bytes — not injected into context)';
+  } else if (fm.description) {
+    description = fm.description;
+  } else if (fallbackDescription) {
+    description = fallbackDescription;
+  } else {
+    const cleanBody = content
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/^\s*---\r?\n[\s\S]*?\r?\n---/, '');
+    const lines = cleanBody
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#') && !l.startsWith('---'));
+    if (lines.length > 0) {
+      description = lines[0].slice(0, 150);
+    }
+  }
+
+  return {
+    isEmpty,
+    rawBytes,
+    effectiveBytes,
+    loadedBytes,
+    truncatedBytes,
+    loadedPercent,
+    isTruncated,
+    trigger: rawTrigger,
+    invalidTriggerValue: (rawTrigger && !VALID_RULE_TRIGGERS.has(rawTrigger)) ? rawTrigger : '',
+    activationMode,
+    globs,
+    isSkippedByEngine,
+    skipReason,
+    includedPaths,
+    description
+  };
+}
+
 // Recursive Markdown file collector (for rules with subdirectories)
 function getMarkdownFilesRecursive(dirPath, baseDir = dirPath) {
   const mdFiles = [];
@@ -611,11 +856,19 @@ function readPluginInfo(pluginDir) {
     }
   }
 
-  // Scan skills in plugin
+  // Scan skills in plugin (supports both skills/<name>/SKILL.md and root skills/SKILL.md; deduplicates duplicate skill names per plugin like agy loader)
   const skills = [];
+  const seenPluginSkillNames = new Set();
   const skillsPath = path.join(pluginDir, 'skills');
   if (fs.existsSync(skillsPath)) {
     try {
+      if (getSkillMdPath(skillsPath)) {
+        const rootSkillInfo = readSkillInfo(skillsPath);
+        rootSkillInfo.id = rootSkillInfo.name && rootSkillInfo.name !== 'skills' ? rootSkillInfo.name : name;
+        rootSkillInfo.physicalPath = skillsPath;
+        seenPluginSkillNames.add(String(rootSkillInfo.name || rootSkillInfo.id).toLowerCase());
+        skills.push(rootSkillInfo);
+      }
       const entries = fs.readdirSync(skillsPath, { withFileTypes: true });
       for (const entry of entries) {
         if (entry.isDirectory()) {
@@ -624,6 +877,11 @@ function readPluginInfo(pluginDir) {
             const sInfo = readSkillInfo(sPath);
             sInfo.id = entry.name;
             sInfo.physicalPath = sPath;
+            const skillNameKey = String(sInfo.name || sInfo.id).toLowerCase();
+            if (seenPluginSkillNames.has(skillNameKey)) {
+              continue;
+            }
+            seenPluginSkillNames.add(skillNameKey);
             skills.push(sInfo);
           }
         }
@@ -634,61 +892,45 @@ function readPluginInfo(pluginDir) {
   }
   skills.sort((a, b) => a.displayName.localeCompare(b.displayName));
   
-  // Scan rules in plugin (recursive inside rules/ and check plugin-root rule files)
+  // Scan rules in plugin (strictly inside rules/ subdirectory per Antigravity plugin spec;
+  // plugin-root AGENTS.md / GEMINI.md are repository dev instructions and are NOT exported by Antigravity)
   const rules = [];
   const rulesPath = path.join(pluginDir, 'rules');
   if (fs.existsSync(rulesPath)) {
     try {
       const mdFiles = getMarkdownFilesRecursive(rulesPath);
       for (const item of mdFiles) {
-        let desc = '';
-        try {
-          const content = fs.readFileSync(item.fullPath, 'utf8');
-          const fm = parseFrontmatter(content);
-          if (fm.description) {
-            desc = fm.description;
-          } else {
-            const lines = content.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#') && !l.startsWith('---'));
-            if (lines.length > 0) desc = lines[0].slice(0, 150);
-          }
-        } catch (e) {}
         const relNorm = item.relPath.replace(/\\/g, '/');
+        const isNested = relNorm.includes('/');
+        const inspected = inspectRuleFile(item.fullPath, {
+          requireTrigger: true,
+          isNestedDepth: isNested,
+          registeredInManifest: false
+        });
         rules.push({
           id: relNorm,
           name: item.name,
           displayName: item.relPath !== item.name ? item.relPath : item.name,
-          description: desc,
+          description: inspected.description,
+          isEmpty: inspected.isEmpty,
+          rawBytes: inspected.rawBytes,
+          effectiveBytes: inspected.effectiveBytes,
+          loadedBytes: inspected.loadedBytes,
+          truncatedBytes: inspected.truncatedBytes,
+          loadedPercent: inspected.loadedPercent,
+          isTruncated: inspected.isTruncated,
+          trigger: inspected.trigger,
+          invalidTriggerValue: inspected.invalidTriggerValue,
+          activationMode: inspected.activationMode,
+          globs: inspected.globs,
+          isSkippedByEngine: inspected.isSkippedByEngine,
+          skipReason: inspected.skipReason,
+          includedPaths: inspected.includedPaths,
           physicalPath: item.fullPath
         });
       }
     } catch (e) {
       logDebug(`Error scanning rules in plugin ${name}: ${e.message}`);
-    }
-  }
-
-  // Scan root rule files in plugin directory (strictly AGENTS.md and GEMINI.md per Antigravity spec)
-  const pluginRootRuleCandidates = ['AGENTS.md', 'GEMINI.md'];
-  for (const rFile of pluginRootRuleCandidates) {
-    const rPath = path.join(pluginDir, rFile);
-    if (fs.existsSync(rPath) && !rules.some(r => r.physicalPath.toLowerCase() === rPath.toLowerCase())) {
-      let desc = '';
-      try {
-        const content = fs.readFileSync(rPath, 'utf8');
-        const fm = parseFrontmatter(content);
-        if (fm.description) {
-          desc = fm.description;
-        } else {
-          const lines = content.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#') && !l.startsWith('---'));
-          if (lines.length > 0) desc = lines[0].slice(0, 150);
-        }
-      } catch (e) {}
-      rules.push({
-        id: rFile,
-        name: rFile,
-        displayName: rFile,
-        description: desc,
-        physicalPath: rPath
-      });
     }
   }
 
@@ -731,16 +973,21 @@ function readPluginInfo(pluginDir) {
     }
   }
 
-  // Scan MCP servers in plugin
+  // Scan MCP servers in plugin (supports native mcp_config.json and Agent Plugins spec mcp.json)
   const mcpServers = [];
-  const mcpConfigPath = path.join(pluginDir, 'mcp_config.json');
-  if (fs.existsSync(mcpConfigPath)) {
+  const mcpConfigCandidates = [
+    path.join(pluginDir, 'mcp_config.json'),
+    path.join(pluginDir, 'mcp.json')
+  ];
+  const mcpConfigPath = mcpConfigCandidates.find((p) => fs.existsSync(p));
+  if (mcpConfigPath) {
     try {
       const content = fs.readFileSync(mcpConfigPath, 'utf8');
       const data = JSON.parse(content);
       const serversObj = data.mcpServers || data;
       if (serversObj && typeof serversObj === 'object') {
         for (const [sName, sCfg] of Object.entries(serversObj)) {
+          if (sName === '$schema') continue;
           if (sCfg && typeof sCfg === 'object') {
             mcpServers.push({
               name: sName,
@@ -779,6 +1026,41 @@ function readPluginInfo(pluginDir) {
   }
   workflows.sort((a, b) => a.displayName.localeCompare(b.displayName));
 
+  // Scan UI & background sidecars in plugin (sidecars/<id>/sidecar.json)
+  const sidecars = [];
+  const sidecarsPath = path.join(pluginDir, 'sidecars');
+  if (fs.existsSync(sidecarsPath)) {
+    try {
+      const entries = fs.readdirSync(sidecarsPath, { withFileTypes: true });
+      for (const entry of entries) {
+        if (entry.isDirectory()) {
+          const scJsonPath = path.join(sidecarsPath, entry.name, 'sidecar.json');
+          if (fs.existsSync(scJsonPath)) {
+            let scData = {};
+            try {
+              scData = JSON.parse(fs.readFileSync(scJsonPath, 'utf8'));
+            } catch (_) {}
+            const uiViews = scData.ui_config && Array.isArray(scData.ui_config.views) ? scData.ui_config.views : [];
+            sidecars.push({
+              id: entry.name,
+              name: entry.name,
+              displayName: String(scData.display_name || (scData.ui_config && scData.ui_config.display_name) || entry.name),
+              description: String(scData.description || ''),
+              command: String(scData.command || scData.builtin || ''),
+              args: Array.isArray(scData.args) ? scData.args : [],
+              hasWebUi: Boolean(scData.has_web_ui || uiViews.length > 0),
+              restartPolicy: String(scData.restart_policy || ''),
+              physicalPath: scJsonPath
+            });
+          }
+        }
+      }
+    } catch (e) {
+      logDebug(`Error scanning sidecars in plugin ${name}: ${e.message}`);
+    }
+  }
+  sidecars.sort((a, b) => a.displayName.localeCompare(b.displayName));
+
   info.skills = skills;
   info.skillsCount = skills.length;
   info.rules = rules;
@@ -790,6 +1072,9 @@ function readPluginInfo(pluginDir) {
   info.mcpServers = mcpServers;
   info.mcpList = mcpServers;
   info.hasMcp = mcpServers.length > 0;
+  info.sidecars = sidecars;
+  info.sidecarsCount = sidecars.length;
+  info.hasSidecars = sidecars.length > 0;
 
   return info;
 }
@@ -799,19 +1084,48 @@ function readSkillInfo(skillDir) {
   let displayName = name;
   let description = '';
   let resolvedName = name;
+  let disableModelInvocation = false;
+  let userInvocable = true;
+  let bodyBytes = 0;
+  let isTruncated = false;
+  let loadedBytes = 0;
+  let truncatedBytes = 0;
+  let loadedPercent = 100;
+  let nameFolderMismatch = false;
   const skillMdPath = getSkillMdPath(skillDir);
   if (skillMdPath) {
     try {
       const content = fs.readFileSync(skillMdPath, 'utf8');
+      const bodyOnly = content.replace(/^(?:\s*<!--[\s\S]*?-->\s*)*---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
+      bodyBytes = Buffer.byteLength(bodyOnly, 'utf8');
+      isTruncated = bodyBytes > RULE_PER_FILE_BYTE_LIMIT;
+      loadedBytes = Math.min(bodyBytes, RULE_PER_FILE_BYTE_LIMIT);
+      truncatedBytes = isTruncated ? (bodyBytes - RULE_PER_FILE_BYTE_LIMIT) : 0;
+      loadedPercent = bodyBytes > 0 ? Math.max(1, Math.min(100, Math.round((loadedBytes / bodyBytes) * 100))) : 100;
+
       const titleMatch = content.match(/^#{1,6}\s+(.+)$/m);
       if (titleMatch) {
         displayName = titleMatch[1].replace(/<!--[\s\S]*?-->/g, '').trim();
       }
       
       const fm = parseFrontmatter(content);
+      const inspected = sharedArtifactCore.inspectSkillText(content, { allowLegacyKeys: false });
       if (fm.name) {
         resolvedName = fm.name.trim();
+        nameFolderMismatch = resolvedName !== name;
       }
+      if (inspected && inspected.hidden === true) {
+        disableModelInvocation = true;
+      } else if (String(fm['disable-model-invocation'] || '').trim().toLowerCase() === 'true') {
+        disableModelInvocation = true;
+      }
+      if (inspected && inspected.manual === false) {
+        userInvocable = false;
+      } else if (String(fm['user-invocable'] || '').trim().toLowerCase() === 'false') {
+        userInvocable = false;
+      }
+      var kebabInvalid = Boolean(inspected && inspected.kebabInvalid);
+      var skillValidationError = (inspected && !inspected.ok && !inspected.kebabInvalid) ? inspected.reason : null;
       if (fm.description) {
         description = fm.description.replace(/<!--[\s\S]*?-->/g, '').replace(/\s+/g, ' ').trim();
       } else {
@@ -829,9 +1143,22 @@ function readSkillInfo(skillDir) {
   }
   return {
     id: name,
+    folderName: name,
     name: resolvedName,
     displayName,
-    description: description || 'No description provided.'
+    description: description || 'No description provided.',
+    disableModelInvocation,
+    modelInvocable: !disableModelInvocation,
+    userInvocable,
+    kebabInvalid: Boolean(typeof kebabInvalid !== 'undefined' && kebabInvalid),
+    skillValidationError: typeof skillValidationError !== 'undefined' ? skillValidationError : null,
+    skillMdPath: skillMdPath || null,
+    bodyBytes,
+    loadedBytes,
+    truncatedBytes,
+    loadedPercent,
+    isTruncated,
+    nameFolderMismatch
   };
 }
 
@@ -871,6 +1198,10 @@ function readWorkflowInfo(workflowPath) {
 }
 
 function writePluginMetaField(pluginDir, field, value) {
+  const builtinDirs = getBuiltinPaths();
+  if (pluginDir && builtinDirs.some(bp => isSameOrSubpathOf(pluginDir, bp))) {
+    throw new Error(getTranslation('cannotModifyBuiltin', getActiveLanguage()));
+  }
   const pluginJsonPath = path.join(pluginDir, 'plugin.json');
   let data = {};
   if (fs.existsSync(pluginJsonPath)) {
@@ -937,12 +1268,23 @@ function getAntigravityConfig() {
   return {};
 }
 
+function writeFileAtomicSync(filePath, content) {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  try {
+    fs.writeFileSync(tmpPath, content, 'utf8');
+    fs.renameSync(tmpPath, filePath);
+  } catch (_) {
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (__) {}
+    fs.writeFileSync(filePath, content, 'utf8');
+  }
+}
+
 function saveAntigravityConfig(config) {
   const cfgPath = getAntigravityConfigPath();
   try {
-    const dir = path.dirname(cfgPath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(cfgPath, JSON.stringify(config, null, 2), 'utf8');
+    writeFileAtomicSync(cfgPath, JSON.stringify(config, null, 2));
   } catch (e) {
     logDebug(`Error saving config.json: ${e.message}`);
     throw e;
@@ -958,9 +1300,18 @@ function setAntigravityPluginEnabled(pluginDirName, enabled) {
 }
 
 function removeAntigravityPluginFromConfig(pluginDirName) {
+  if (!pluginDirName) return;
   const config = getAntigravityConfig();
-  if (config.plugins && config.plugins[pluginDirName]) {
-    delete config.plugins[pluginDirName];
+  if (!config.plugins || typeof config.plugins !== 'object') return;
+  const lower = String(pluginDirName).toLowerCase();
+  let changed = false;
+  for (const key of Object.keys(config.plugins)) {
+    if (key === pluginDirName || key.toLowerCase() === lower) {
+      delete config.plugins[key];
+      changed = true;
+    }
+  }
+  if (changed) {
     saveAntigravityConfig(config);
   }
 }
@@ -972,16 +1323,46 @@ function setPluginManifestDisabled(pluginDir, disabled) {
     const raw = fs.readFileSync(manifestPath, 'utf8');
     const data = JSON.parse(raw);
     data.disabled = !!disabled;
-    fs.writeFileSync(manifestPath, JSON.stringify(data, null, 2), 'utf8');
+    writeFileAtomicSync(manifestPath, JSON.stringify(data, null, 2));
   } catch (e) {
     logDebug(`Error updating plugin.json in ${pluginDir}: ${e.message}`);
   }
 }
 
-function isAntigravityPluginGloballyEnabled(pluginDirName, defaultDisabled = false) {
+// Per Antigravity spec (docs/plugins.md): config.json plugins.<dir>.enabled wins over plugin.json disabled.
+function getAntigravityPluginConfigState(pluginDirName, altName = null) {
   const config = getAntigravityConfig();
-  if (config.plugins && config.plugins[pluginDirName] && config.plugins[pluginDirName].enabled !== undefined) {
-    return !!config.plugins[pluginDirName].enabled;
+  const pluginsMap = (config && config.plugins && typeof config.plugins === 'object') ? config.plugins : null;
+  if (!pluginsMap) return { hasExplicitState: false, enabled: undefined };
+
+  const lookupKey = (candidate) => {
+    if (!candidate) return undefined;
+    if (pluginsMap[candidate] && typeof pluginsMap[candidate].enabled === 'boolean') {
+      return pluginsMap[candidate].enabled;
+    }
+    const lower = String(candidate).toLowerCase();
+    for (const [k, v] of Object.entries(pluginsMap)) {
+      if (k.toLowerCase() === lower && v && typeof v.enabled === 'boolean') {
+        return v.enabled;
+      }
+    }
+    return undefined;
+  };
+
+  let enabled = lookupKey(pluginDirName);
+  if (enabled === undefined && altName && altName !== pluginDirName) {
+    enabled = lookupKey(altName);
+  }
+  return {
+    hasExplicitState: typeof enabled === 'boolean',
+    enabled
+  };
+}
+
+function isAntigravityPluginGloballyEnabled(pluginDirName, defaultDisabled = false, altName = null) {
+  const state = getAntigravityPluginConfigState(pluginDirName, altName);
+  if (state.hasExplicitState) {
+    return !!state.enabled;
   }
   return !defaultDisabled;
 }
@@ -1040,9 +1421,7 @@ function readJsonConfigFile(filePath) {
 
 function writeJsonConfigFile(filePath, data) {
   try {
-    const dir = path.dirname(filePath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+    writeFileAtomicSync(filePath, JSON.stringify(data, null, 2));
   } catch (e) {
     logDebug(`Error writing JSON config ${filePath}: ${e.message}`);
     throw e;
@@ -1055,7 +1434,15 @@ function isPatternMatch(name, patterns) {
   return patterns.some(pat => {
     if (!pat) return false;
     const str = String(pat).trim();
+    if (!str) return false;
     if (str.toLowerCase() === target) return true;
+    // Support Antigravity regex patterns (e.g. "experimental-.*") as well as shell globs ("experimental-*")
+    const hasRegexTokens = /\.\*|\.\+|[\^$\[\]()+|\\]/.test(str);
+    if (hasRegexTokens) {
+      try {
+        return new RegExp(`^(?:${str})$`, 'i').test(name);
+      } catch (_) {}
+    }
     if (str.includes('*') || str.includes('?')) {
       try {
         const regexStr = '^' + str.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&').replace(/\\\*/g, '.*').replace(/\\\?/g, '.') + '$';
@@ -1070,13 +1457,14 @@ function isPatternMatch(name, patterns) {
 
 function addEntryToJsonConfig(configPath, targetPath, options = {}, wsRoot = null) {
   const config = readJsonConfigFile(configPath);
+  const baseDir = wsRoot || getConfigResolutionBaseDir(configPath);
   const formatted = formatPathForConfig(targetPath, wsRoot);
-  const normTarget = path.normalize(targetPath).toLowerCase();
+  const normTarget = path.normalize(targetPath).replace(/[\\/]+$/, '').toLowerCase();
 
   const existingIdx = config.entries.findIndex(entry => {
     const entryP = typeof entry === 'string' ? entry : entry.path;
-    const resolved = resolveJsonConfigPath(entryP, path.dirname(configPath));
-    return path.normalize(resolved).toLowerCase() === normTarget;
+    const resolved = resolveJsonConfigPath(entryP, baseDir);
+    return path.normalize(resolved).replace(/[\\/]+$/, '').toLowerCase() === normTarget;
   });
 
   if (existingIdx === -1) {
@@ -1092,10 +1480,10 @@ function removeEntryFromJsonConfig(configPath, targetPath) {
   const config = readJsonConfigFile(configPath);
   if (!config.entries || !Array.isArray(config.entries)) return;
 
-  const baseDir = path.dirname(configPath);
+  const baseDir = getConfigResolutionBaseDir(configPath);
   const cleanTarget = String(targetPath).trim().replace(/[/\\]+$/, '');
   const normTarget = path.normalize(cleanTarget).toLowerCase();
-  const resolvedTarget = path.normalize(resolveJsonConfigPath(cleanTarget, baseDir)).toLowerCase();
+  const resolvedTarget = path.normalize(resolveJsonConfigPath(cleanTarget, baseDir)).replace(/[/\\]+$/, '').toLowerCase();
 
   config.entries = config.entries.filter(entry => {
     if (!entry) return false;
@@ -1104,7 +1492,7 @@ function removeEntryFromJsonConfig(configPath, targetPath) {
 
     const cleanEntry = String(entryP).trim().replace(/[/\\]+$/, '');
     const normEntry = path.normalize(cleanEntry).toLowerCase();
-    const resolvedEntry = path.normalize(resolveJsonConfigPath(cleanEntry, baseDir)).toLowerCase();
+    const resolvedEntry = path.normalize(resolveJsonConfigPath(cleanEntry, baseDir)).replace(/[/\\]+$/, '').toLowerCase();
 
     // Match exact raw path, normalized path, or resolved path
     if (cleanEntry.toLowerCase() === cleanTarget.toLowerCase()) return false;
@@ -1124,10 +1512,10 @@ function replaceEntryInJsonConfig(configPath, oldPath, newPath, wsRoot = null) {
   const config = readJsonConfigFile(configPath);
   if (!config.entries || !Array.isArray(config.entries)) return;
 
-  const baseDir = path.dirname(configPath);
+  const baseDir = wsRoot || getConfigResolutionBaseDir(configPath);
   const cleanOld = String(oldPath).trim().replace(/[/\\]+$/, '');
   const normOld = path.normalize(cleanOld).toLowerCase();
-  const resolvedOld = path.normalize(resolveJsonConfigPath(cleanOld, baseDir)).toLowerCase();
+  const resolvedOld = path.normalize(resolveJsonConfigPath(cleanOld, baseDir)).replace(/[/\\]+$/, '').toLowerCase();
 
   const formattedNew = formatPathForConfig(newPath, wsRoot);
 
@@ -1138,7 +1526,7 @@ function replaceEntryInJsonConfig(configPath, oldPath, newPath, wsRoot = null) {
 
     const cleanEntry = String(entryP).trim().replace(/[/\\]+$/, '');
     const normEntry = path.normalize(cleanEntry).toLowerCase();
-    const resolvedEntry = path.normalize(resolveJsonConfigPath(cleanEntry, baseDir)).toLowerCase();
+    const resolvedEntry = path.normalize(resolveJsonConfigPath(cleanEntry, baseDir)).replace(/[/\\]+$/, '').toLowerCase();
 
     const isMatch = (
       cleanEntry.toLowerCase() === cleanOld.toLowerCase() ||
@@ -1163,19 +1551,25 @@ function replaceEntryInJsonConfig(configPath, oldPath, newPath, wsRoot = null) {
 
 function addExcludeToJsonConfig(configPath, pattern, targetPhysicalPath = null) {
   const config = readJsonConfigFile(configPath);
+  const baseDir = getConfigResolutionBaseDir(configPath);
   let handledInEntry = false;
   if (targetPhysicalPath && config.entries && Array.isArray(config.entries)) {
-    const normTarget = path.normalize(targetPhysicalPath).toLowerCase();
     for (const entry of config.entries) {
       if (typeof entry === 'object' && entry.path) {
-        const resolved = resolveJsonConfigPath(entry.path, path.dirname(configPath));
-        const normEntry = path.normalize(resolved).toLowerCase();
-        if (normTarget.startsWith(normEntry) && normTarget !== normEntry) {
+        const resolved = resolveJsonConfigPath(entry.path, baseDir);
+        if (isSubpathOf(targetPhysicalPath, resolved)) {
           if (!entry.exclude) entry.exclude = [];
-          if (!entry.exclude.includes(pattern)) {
+          const existsInEntry = entry.exclude.some(p => String(p).toLowerCase() === String(pattern).toLowerCase());
+          if (!existsInEntry) {
             entry.exclude.push(pattern);
           }
           handledInEntry = true;
+        } else if (entry.exclude && Array.isArray(entry.exclude) && fs.existsSync(resolved)) {
+          // Clean up stale ghost exclude of the same literal name in unrelated entries where that subfolder does not exist
+          entry.exclude = entry.exclude.filter(p => {
+            if (String(p).toLowerCase() !== String(pattern).toLowerCase()) return true;
+            return fs.existsSync(path.join(resolved, p));
+          });
         }
       }
     }
@@ -1183,43 +1577,129 @@ function addExcludeToJsonConfig(configPath, pattern, targetPhysicalPath = null) 
 
   if (!handledInEntry) {
     if (!config.exclude) config.exclude = [];
-    if (!config.exclude.includes(pattern)) {
+    const existsAtRoot = config.exclude.some(p => String(p).toLowerCase() === String(pattern).toLowerCase());
+    if (!existsAtRoot) {
       config.exclude.push(pattern);
     }
   } else if (config.exclude && Array.isArray(config.exclude)) {
     // If handled in entry, remove from top-level universal blacklist to allow per-project overrides
-    config.exclude = config.exclude.filter(p => p.toLowerCase() !== pattern.toLowerCase());
+    config.exclude = config.exclude.filter(p => String(p).toLowerCase() !== String(pattern).toLowerCase());
   }
 
   writeJsonConfigFile(configPath, config);
 }
 
-function removeExcludeFromJsonConfig(configPath, pattern) {
+function removeExcludeFromJsonConfig(configPath, pattern, targetPhysicalPath = null) {
   const config = readJsonConfigFile(configPath);
+  const baseDir = getConfigResolutionBaseDir(configPath);
+  const lowerPattern = String(pattern || '').toLowerCase();
+
   if (config.exclude && Array.isArray(config.exclude)) {
-    config.exclude = config.exclude.filter(p => p.toLowerCase() !== pattern.toLowerCase());
+    config.exclude = config.exclude.filter(p => String(p).toLowerCase() !== lowerPattern);
   }
   if (config.entries && Array.isArray(config.entries)) {
     for (const entry of config.entries) {
       if (typeof entry === 'object' && entry.exclude && Array.isArray(entry.exclude)) {
-        entry.exclude = entry.exclude.filter(p => p.toLowerCase() !== pattern.toLowerCase());
+        if (targetPhysicalPath && entry.path) {
+          const resolved = resolveJsonConfigPath(entry.path, baseDir);
+          // Remove from the owning entry AND from any entry where that folder no longer exists on disk
+          if (isSameOrSubpathOf(targetPhysicalPath, resolved) || (fs.existsSync(resolved) && !fs.existsSync(path.join(resolved, pattern)))) {
+            entry.exclude = entry.exclude.filter(p => String(p).toLowerCase() !== lowerPattern);
+          }
+        } else {
+          entry.exclude = entry.exclude.filter(p => String(p).toLowerCase() !== lowerPattern);
+        }
       }
     }
   }
   writeJsonConfigFile(configPath, config);
 }
 
+// Removes literal (non-wildcard/regex) exclude patterns from entries where no matching subfolder exists on disk
+function cleanupOrphanedExcludesInJsonConfig(configPath) {
+  if (!configPath || !fs.existsSync(configPath)) return false;
+  const config = readJsonConfigFile(configPath);
+  const baseDir = getConfigResolutionBaseDir(configPath);
+  let modified = false;
+
+  if (config.entries && Array.isArray(config.entries)) {
+    for (const entry of config.entries) {
+      if (typeof entry === 'object' && entry.path && Array.isArray(entry.exclude) && entry.exclude.length > 0) {
+        const resolved = resolveJsonConfigPath(entry.path, baseDir);
+        if (!fs.existsSync(resolved)) continue;
+        let subDirsLower = new Set();
+        try {
+          const items = fs.readdirSync(resolved, { withFileTypes: true });
+          for (const it of items) {
+            if (it.isDirectory()) {
+              subDirsLower.add(it.name.toLowerCase());
+              const pJsonPath = path.join(resolved, it.name, 'plugin.json');
+              if (fs.existsSync(pJsonPath)) {
+                try {
+                  const pj = JSON.parse(fs.readFileSync(pJsonPath, 'utf8'));
+                  if (pj && pj.name) subDirsLower.add(String(pj.name).toLowerCase());
+                } catch (_) {}
+              }
+            }
+          }
+        } catch (_) {
+          continue;
+        }
+
+        const beforeLen = entry.exclude.length;
+        entry.exclude = entry.exclude.filter(pat => {
+          const s = String(pat || '').trim();
+          if (!s) return false;
+          // Preserve wildcard / regex patterns
+          if (/[*?^$\[\]()+|\\]/.test(s)) return true;
+          return subDirsLower.has(s.toLowerCase());
+        });
+        if (entry.exclude.length !== beforeLen) {
+          modified = true;
+        }
+      }
+    }
+  }
+
+  if (modified) {
+    writeJsonConfigFile(configPath, config);
+  }
+  return modified;
+}
+
 function isPathInJsonConfigEntries(configPath, targetPath, itemName = '') {
   if (!fs.existsSync(configPath)) return false;
   const config = readJsonConfigFile(configPath);
-  const normTarget = targetPath ? path.normalize(targetPath).toLowerCase() : '';
-  const nameToMatch = (itemName || (targetPath ? path.basename(targetPath) : '')).toLowerCase();
+  const baseDir = getConfigResolutionBaseDir(configPath);
+  const normTarget = targetPath ? path.normalize(targetPath).replace(/[\\/]+$/, '').toLowerCase() : '';
+  const targetParent = targetPath ? path.normalize(path.dirname(targetPath)).replace(/[\\/]+$/, '').toLowerCase() : '';
+  const dirName = targetPath ? path.basename(targetPath) : itemName;
+  const nameToMatch = (itemName || dirName || '').toLowerCase();
 
   return config.entries.some(entry => {
     const entryP = typeof entry === 'string' ? entry : entry.path;
     if (!entryP) return false;
-    const resolved = resolveJsonConfigPath(entryP, path.dirname(configPath));
-    if (normTarget && path.normalize(resolved).toLowerCase() === normTarget) return true;
+    const resolved = resolveJsonConfigPath(entryP, baseDir);
+    if (!fs.existsSync(resolved)) return false;
+    const normResolved = path.normalize(resolved).replace(/[\\/]+$/, '').toLowerCase();
+
+    if (normTarget) {
+      // 1. Direct entry pointing straight to the plugin/skill directory
+      if (normResolved === normTarget) return true;
+      // 2. Parent repository entry (Antigravity scans entries 1 level deep)
+      if (targetParent && normResolved === targetParent) {
+        if (isPatternMatch(dirName, config.exclude)) return false;
+        if (typeof entry === 'object') {
+          if (isPatternMatch(dirName, entry.exclude)) return false;
+          if (Array.isArray(entry.include_only) && entry.include_only.length > 0 && !isPatternMatch(dirName, entry.include_only)) {
+            return false;
+          }
+        }
+        return true;
+      }
+      return false;
+    }
+
     if (nameToMatch && path.basename(resolved).toLowerCase() === nameToMatch) return true;
     return false;
   });
@@ -1228,19 +1708,24 @@ function isPathInJsonConfigEntries(configPath, targetPath, itemName = '') {
 function isNameExcludedInJsonConfig(configPath, name, targetPhysicalPath = null) {
   if (!fs.existsSync(configPath)) return false;
   const config = readJsonConfigFile(configPath);
+  const baseDir = getConfigResolutionBaseDir(configPath);
   if (isPatternMatch(name, config.exclude)) return true;
+  if (Array.isArray(config.include_only) && config.include_only.length > 0 && !isPatternMatch(name, config.include_only)) {
+    return true;
+  }
 
   if (config.entries && Array.isArray(config.entries)) {
-    const normTarget = targetPhysicalPath ? path.normalize(targetPhysicalPath).toLowerCase() : '';
     for (const entry of config.entries) {
-      if (typeof entry === 'object' && entry.exclude && Array.isArray(entry.exclude)) {
-        if (normTarget && entry.path) {
-          const resolved = resolveJsonConfigPath(entry.path, path.dirname(configPath));
-          const normEntry = path.normalize(resolved).toLowerCase();
-          if (normTarget.startsWith(normEntry)) {
+      if (typeof entry === 'object') {
+        if (targetPhysicalPath && entry.path) {
+          const resolved = resolveJsonConfigPath(entry.path, baseDir);
+          if (isSameOrSubpathOf(targetPhysicalPath, resolved)) {
             if (isPatternMatch(name, entry.exclude)) return true;
+            if (Array.isArray(entry.include_only) && entry.include_only.length > 0 && !isPatternMatch(name, entry.include_only)) {
+              return true;
+            }
           }
-        } else if (!normTarget) {
+        } else if (!targetPhysicalPath) {
           if (isPatternMatch(name, entry.exclude)) return true;
         }
       }
@@ -1603,9 +2088,9 @@ function getMoveDestinations(moveMsg, workspaceRoots = [], lang = 'en') {
   if (!moveMsg) return { success: false, destinations: [] };
   const { itemId, category, sourcePluginId, isLocal, physicalPath } = moveMsg;
 
-  const bPath = getBuiltinPath().toLowerCase();
+  const builtinDirs = getBuiltinPaths();
   const isBuiltin = (itemId && (itemId.startsWith('builtin-') || itemId.includes('builtin'))) ||
-    (physicalPath && physicalPath.toLowerCase().startsWith(bPath));
+    (physicalPath && builtinDirs.some(bp => isSameOrSubpathOf(physicalPath, bp)));
 
   if (isBuiltin) {
     return {
@@ -1771,8 +2256,35 @@ function getMoveDestinations(moveMsg, workspaceRoots = [], lang = 'en') {
     };
   }
 
-  // 2. Connected custom folders (from plugins.json / skills.json)
-  if (scanners && typeof scanners.getConnectedFolders === 'function') {
+  // 2. Connected custom folders (from plugins.json / skills.json or DSH sources.json)
+  let dshDataForMove = null;
+  if (isDshRuntime()) {
+    try {
+      const dshAdapter = require('./dshAdapter');
+      dshDataForMove = dshAdapter.collectDshData(workspaceRoots, {}, moveMsg.explicitDshPaths || null);
+    } catch (_) {}
+  }
+
+  if (dshDataForMove && Array.isArray(dshDataForMove.connectedFolders)) {
+    const relevantDshConnected = dshDataForMove.connectedFolders.filter(cf => {
+      if (category === 'plugin') return cf.type === 'plugin' || cf.category === 'plugins';
+      if (category === 'skill') return cf.type === 'skill' || cf.category === 'skills';
+      return false;
+    });
+    relevantDshConnected.forEach(cf => {
+      const cfNorm = path.normalize(cf.path).toLowerCase();
+      if (currentParentDir !== cfNorm) {
+        destinations.push({
+          id: 'connected:' + cf.path,
+          type: 'connected',
+          label: `${lang === 'ru' ? 'Библиотека DSH' : 'DSH Library'}: ${path.basename(cf.path)}`,
+          description: `🐋 Global (${cf.path})`,
+          icon: '📚',
+          targetParent: cf.path
+        });
+      }
+    });
+  } else if (scanners && typeof scanners.getConnectedFolders === 'function') {
     const connectedFolders = scanners.getConnectedFolders(workspaceRoots);
     const relevantConnected = connectedFolders.filter(cf => {
       if (category === 'plugin') return cf.type === 'plugin' || cf.category === 'plugins';
@@ -1819,11 +2331,16 @@ function getMoveDestinations(moveMsg, workspaceRoots = [], lang = 'en') {
   });
 
   // 4. Inside plugins (for skills and rules)
-  if (scanners && (category === 'skill' || category === 'rule')) {
+  if ((scanners || dshDataForMove) && (category === 'skill' || category === 'rule')) {
     try {
-      const globalPlugins = scanners.scanPlugins ? scanners.scanPlugins(activePluginsPath, validRoots) : [];
-      const localPlugins = scanners.scanLocalPlugins ? scanners.scanLocalPlugins(validRoots) : [];
-      const allPlugins = [...globalPlugins, ...localPlugins];
+      let allPlugins = [];
+      if (dshDataForMove && Array.isArray(dshDataForMove.plugins)) {
+        allPlugins = dshDataForMove.plugins;
+      } else if (scanners) {
+        const globalPlugins = scanners.scanPlugins ? scanners.scanPlugins(activePluginsPath, validRoots) : [];
+        const localPlugins = scanners.scanLocalPlugins ? scanners.scanLocalPlugins(validRoots) : [];
+        allPlugins = [...globalPlugins, ...localPlugins];
+      }
       const otherPlugins = allPlugins.filter(p => p.id !== sourcePluginId && p.name !== sourcePluginId);
 
       otherPlugins.forEach(p => {
@@ -1867,7 +2384,16 @@ module.exports = {
   getGlobalStoragePath,
   getStorageSubpath,
   getBuiltinPath,
+  getBuiltinPaths,
+  getRuntimeTarget,
+  setRuntimeTarget,
+  isIdeRuntime,
+  isDshRuntime,
+  sharedArtifactCore,
   getAntigravityIdePath,
+  isSubpathOf,
+  isSameOrSubpathOf,
+  getConfigResolutionBaseDir,
   safeMoveDir,
   moveDirRecursive,
   createLink,
@@ -1896,6 +2422,7 @@ module.exports = {
   setAntigravityPluginEnabled,
   removeAntigravityPluginFromConfig,
   setPluginManifestDisabled,
+  getAntigravityPluginConfigState,
   isAntigravityPluginGloballyEnabled,
   normalizePathSeparators,
   resolveJsonConfigPath,
@@ -1908,6 +2435,7 @@ module.exports = {
   replaceEntryInJsonConfig,
   addExcludeToJsonConfig,
   removeExcludeFromJsonConfig,
+  cleanupOrphanedExcludesInJsonConfig,
   isPathInJsonConfigEntries,
   isNameExcludedInJsonConfig,
   touchAntigravityConfigs,
@@ -1916,6 +2444,10 @@ module.exports = {
   cleanupDefaultPluginsFolderInGlobalConfig,
   migrateFromLegacyStorage,
   getWorkspaceCustomizationDirs,
+  getAncestorDirsUpToRepoRoot,
+  inspectRuleFile,
+  RULE_PER_FILE_BYTE_LIMIT,
+  RULES_AGGREGATE_TOKEN_BUDGET,
   getMarkdownFilesRecursive,
   getMoveDestinations,
   hydrateWebviewHtml

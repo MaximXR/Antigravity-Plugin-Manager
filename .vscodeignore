@@ -12,5 +12,7 @@ plugin_manager_debug.log
 temp_resources/**
 drafts/**
 desktop/**
+dsh/**
+*.tgz
 test/**
 core/**

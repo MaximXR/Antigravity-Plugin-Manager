@@ -128,72 +128,91 @@ window.resolveItemRepoUrl = resolveItemRepoUrl;
 function getCardStateClass(item) {
   if (!item) return '';
   if (item.isDefaultGlobalBlocked) return 'card-state-blocked';
+  if (item.engineMismatch || (item.isSkippedByEngine && item.scopeActive !== false)) return 'card-state-warning';
+  if (item.isManualOnly && item.scopeActive !== false && !item.isEmpty) return 'card-state-manual';
   if (item.isEnabled) return 'card-state-active';
   return 'card-state-inactive';
 }
 window.getCardStateClass = getCardStateClass;
 
 function getStatusPillHtml(item, category, currentWs) {
-  let isActive = false;
+  let variant = 'inactive';
   let label = '';
   let tooltip = '';
 
   if (category === 'plugin') {
-    if (item.isLocal) {
-      isActive = true;
+    if (item.isBuiltin || item.source === 'builtin') {
+      if (item.isGloballyEnabled !== false && item.isEnabled !== false) {
+        variant = 'active';
+        label = t('statusActiveBuiltinPlugin', 'Вкл (встроенный)');
+        tooltip = t('tooltipPluginBuiltinActive', 'Встроенный системный плагин Antigravity (только чтение на диске). Активен глобально; переключается через ~/.gemini/config/config.json.');
+      } else {
+        variant = 'inactive';
+        label = t('statusDisabledBuiltinPlugin', 'Выкл (встроенный)');
+        tooltip = t('tooltipPluginBuiltinDisabled', 'Встроенный системный плагин Antigravity (только чтение на диске). Отключен глобально в ~/.gemini/config/config.json.');
+      }
+    } else if (item.isLocal) {
+      variant = 'active';
       label = t('statusActiveWs', 'Вкл (проект)');
       tooltip = t('tooltipPluginLocal', 'Локальный плагин проекта (активен в этом проекте)');
     } else {
       const override = item.projectOverride || (item.projectActive === true ? 'enabled' : (item.projectActive === false ? 'disabled' : 'none'));
       if (override === 'enabled') {
-        const isDefaultGlobalBlocked = item.source === 'global' && item.isGloballyEnabled === false;
+        const isDefaultGlobalBlocked = !!(item.isDefaultGlobalBlocked || (item.source === 'global' && item.isGloballyEnabled === false));
         if (isDefaultGlobalBlocked) {
-          isActive = false;
+          variant = 'inactive';
           label = t('statusBlockedWs', 'Заблокирован (ядро)');
           tooltip = t('tooltipPluginBlockedByRootExclude', 'Плагин подключен в .agents/plugins.json, но заблокирован ядром Antigravity из-за глобального отключения в ~/.gemini/config/plugins.json (или plugin.json). Переместите его в библиотеку [→] для работы в проекте.');
         } else {
-          isActive = true;
+          variant = 'active';
           label = t('statusActiveWs', 'Вкл (проект)');
           tooltip = t('tooltipPluginActiveWs', 'Плагин работает, так как принудительно включен на уровне этого проекта (хотя глобально выключен)');
         }
       } else if (override === 'disabled') {
-        isActive = false;
+        variant = 'inactive';
         label = t('statusDisabledWs', 'Выкл (проект)');
         tooltip = t('tooltipPluginDisabledWs', 'Плагин отключен для этого проекта, так как принудительно выключен на уровне проекта (хотя глобально включен)');
       } else {
         if (item.isGloballyEnabled !== false) {
-          isActive = true;
+          variant = 'active';
           label = t('statusActive', 'Включен');
           tooltip = t('tooltipPluginActiveGlobal', 'Плагин активен по умолчанию (включен глобально)');
         } else {
-          isActive = false;
+          variant = 'inactive';
           label = t('statusDisabled', 'Отключен');
           tooltip = t('tooltipPluginDisabledGlobal', 'Плагин отключен по умолчанию (выключен глобально)');
         }
       }
     }
+    if (item.engineVerified && !item.engineMismatch) {
+      tooltip += t('verifiedByAgySuffix', '\n✓ Сверено с нативным ядром Antigravity (agy)');
+    }
   } else if (category === 'skill') {
-    if (item.isBuiltin) {
-      isActive = true;
+    if (item.isSkippedByEngine) {
+      variant = 'warning';
+      label = t('statusSkippedEngine', 'Пропущен ядром');
+      tooltip = item.engineErrorText || t('statusSkippedEngine', 'Пропущен ядром');
+    } else if (item.isBuiltin) {
+      variant = 'active';
       label = t('statusBuiltin', 'Встроенный');
       tooltip = t('tooltipSkillBuiltin', 'Встроенный системный навык IDE (всегда активен)');
     } else if (item.isPlugin) {
       if (item.isEnabled) {
-        isActive = true;
+        variant = 'active';
         label = t('statusActivePlugin', 'Вкл (плагин)');
         tooltip = t('tooltipSkillPluginActive', 'Навык активен, так как родительский плагин включен');
       } else {
-        isActive = false;
+        variant = 'inactive';
         label = t('statusDisabledPlugin', 'Выкл (плагин)');
         tooltip = t('tooltipSkillPluginDisabled', 'Навык отключен, так как родительский плагин отключен');
       }
     } else if (item.isLocal) {
       if (item.isEnabled !== false) {
-        isActive = true;
+        variant = 'active';
         label = t('statusActiveWs', 'Вкл (проект)');
         tooltip = t('tooltipSkillLocal', 'Локальный навык текущего проекта (активен)');
       } else {
-        isActive = false;
+        variant = 'inactive';
         label = t('statusDisabledWs', 'Выкл (проект)');
         tooltip = t('tooltipSkillDisabledWs', 'Навык отключен для этого проекта через exclude в .agents/skills.json');
       }
@@ -201,129 +220,152 @@ function getStatusPillHtml(item, category, currentWs) {
       // Global skill
       const override = item.projectOverride || (item.projectActive === true ? 'enabled' : (item.projectActive === false ? 'disabled' : 'none'));
       if (override === 'enabled') {
-        const isDefaultGlobalBlocked = item.source === 'global' && item.isGloballyEnabled === false;
+        const isDefaultGlobalBlocked = !!(item.isDefaultGlobalBlocked || (item.source === 'global' && item.isGloballyEnabled === false));
         if (isDefaultGlobalBlocked) {
-          isActive = false;
+          variant = 'inactive';
           label = t('statusBlockedWs', 'Заблокирован (ядро)');
           tooltip = t('tooltipSkillBlockedByRootExclude', 'Навык подключен в .agents/skills.json, но заблокирован ядром Antigravity из-за глобального отключения в ~/.gemini/config/skills.json. Переместите его в библиотеку [→] для работы в проекте.');
         } else {
-          isActive = true;
+          variant = 'active';
           label = t('statusActiveWs', 'Вкл (проект)');
           tooltip = t('tooltipSkillActiveWs', 'Навык работает, так как принудительно подключен для этого проекта в .agents/skills.json');
         }
       } else if (override === 'disabled') {
-        isActive = false;
+        variant = 'inactive';
         label = t('statusDisabledWs', 'Выкл (проект)');
         tooltip = t('tooltipSkillDisabledWs', 'Навык отключен для этого проекта через exclude в .agents/skills.json');
       } else {
         if (item.isGloballyEnabled !== false) {
-          isActive = true;
+          variant = 'active';
           label = t('statusActive', 'Включен');
           tooltip = t('tooltipSkillActiveGlobal', 'Навык активен по умолчанию (включен глобально)');
         } else {
-          isActive = false;
+          variant = 'inactive';
           label = t('statusDisabled', 'Отключен');
           tooltip = t('tooltipSkillDisabledGlobal', 'Навык отключен глобально (в exclude в ~/.gemini/config/skills.json)');
         }
       }
     }
   } else if (category === 'rule') {
-    if (item.isPlugin) {
-      if (item.isEnabled) {
-        isActive = true;
-        label = t('statusActivePlugin', 'Вкл (плагин)');
-        tooltip = t('tooltipRulePluginActive', 'Правило активно, так как родительский плагин включен');
+    if (item.isEmpty) {
+      variant = 'inactive';
+      label = t('statusEmptyRule', 'Пустой (0 Б)');
+      tooltip = t('tooltipRuleEmpty', 'Файл правил пуст (0 байт) и не добавляется в контекст модели');
+    } else if (item.isPlugin && item.scopeActive === false) {
+      variant = 'inactive';
+      label = t('statusDisabledPlugin', 'Выкл (плагин)');
+      tooltip = t('tooltipRulePluginDisabled', 'Правило не действует, так как родительский плагин выключен');
+    } else if (item.isExcludedByManifest) {
+      variant = 'inactive';
+      label = t('statusExcludedManifest', 'Исключён (rules.json)');
+      tooltip = t('tooltipRuleExcludedManifest', 'Правило скрыто списком exclude в манифесте rules.json.');
+    } else if (item.dshSkippedNonAlways) {
+      variant = 'warning';
+      label = t('dshRuleSkippedNonAlways', 'Пропущен в DSH (не always_on)');
+      tooltip = t('dshRuleSkippedNonAlwaysTip', 'В DeepSeek Harness (@local/dsh-agents-rules) в контекст попадают только правила с trigger: always_on.');
+    } else if (item.isSkippedByEngine) {
+      variant = 'warning';
+      if (item.skipReason === 'nested_depth') {
+        label = t('statusSkippedDepth', 'Пропущен ядром (глубина > 1)');
+        tooltip = t('tooltipRuleSkippedDepth', 'Ядро Antigravity сканирует папку rules/ только на 1 уровень вглубь. Переместите файл в корень rules/ или зарегистрируйте его в rules.json.');
+      } else if (item.skipReason === 'missing_trigger' || item.skipReason === 'invalid_trigger') {
+        label = t('statusSkippedTrigger', 'Отброшен ядром (нет trigger)');
+        tooltip = t('tooltipRuleSkippedTrigger', 'Модульные правила в rules/ требуют YAML frontmatter с полем trigger: always_on | model_decision | glob | manual.');
+      } else if (item.skipReason === 'missing_globs') {
+        label = t('statusSkippedGlobs', 'Отброшен ядром (нет globs)');
+        tooltip = t('tooltipRuleSkippedGlobs', 'Для trigger: glob в YAML frontmatter обязательно поле globs.');
+      } else if (item.skipReason === 'missing_description') {
+        label = t('statusSkippedDesc', 'Отброшен ядром (нет description)');
+        tooltip = t('tooltipRuleSkippedDesc', 'Для trigger: model_decision в YAML frontmatter обязательно поле description.');
       } else {
-        isActive = false;
-        label = t('statusDisabledPlugin', 'Выкл (плагин)');
-        tooltip = t('tooltipRulePluginDisabled', 'Правило не действует, так как родительский плагин выключен');
+        label = t('statusSkippedEngine', 'Пропущен ядром');
+        tooltip = item.engineErrorText || t('statusSkippedEngine', 'Пропущен ядром');
       }
+    } else if (item.activationMode === 'manual') {
+      variant = 'manual';
+      if (item.isInlinedViaInclude && item.includedByRule) {
+        label = t('statusRuleInlined', 'Вшит через инклюд');
+        tooltip = t('tooltipRuleInlined', 'Содержимое файла уже встраивается внутрь активного правила «{parent}» через @[label](path).').replace('{parent}', item.includedByRule);
+      } else {
+        label = t('statusRuleManual', 'По @тегу (manual)');
+        tooltip = t('tooltipRuleManual', 'trigger: manual — ядро Antigravity не загружает этот файл в системный промпт автоматически; он подключается только вручную через @упоминание в чате.');
+      }
+    } else if (item.isPlugin) {
+      variant = item.isEnabled ? 'active' : 'inactive';
+      label = item.isEnabled ? t('statusActivePlugin', 'Вкл (плагин)') : t('statusDisabledPlugin', 'Выкл (плагин)');
+      tooltip = item.isEnabled
+        ? t('tooltipRulePluginActive', 'Правило активно, так как родительский плагин включен')
+        : t('tooltipRulePluginDisabled', 'Правило не действует, так как родительский плагин выключен');
+    } else if (item.isBuiltin) {
+      variant = 'active';
+      label = t('statusBuiltin', 'Встроенный');
+      tooltip = t('builtinTooltip', 'Встроенный системный компонент (Только чтение)');
     } else if (item.isWorkspace) {
-      isActive = true;
-      label = t('statusActiveWs', 'Вкл (проект)');
+      variant = item.isEnabled !== false ? 'active' : 'inactive';
+      label = variant === 'active' ? t('statusActiveWs', 'Вкл (проект)') : t('statusDisabled', 'Отключен');
       tooltip = t('tooltipRuleWs', 'Локальное правило текущего проекта (активно)');
     } else {
-      isActive = true;
-      label = t('statusActive', 'Включен');
+      variant = item.isEnabled !== false ? 'active' : 'inactive';
+      label = variant === 'active' ? t('statusActive', 'Включен') : t('statusDisabled', 'Отключен');
       tooltip = t('tooltipRuleGlobal', 'Глобальное системное правило (всегда активно во всех проектах)');
     }
   } else if (category === 'workflow') {
     if (item.isBuiltin) {
-      isActive = true;
+      variant = 'active';
       label = t('statusBuiltin', 'Встроенный');
       tooltip = t('tooltipWorkflowBuiltin', 'Встроенный воркфлоу IDE (всегда активен)');
     } else if (item.isPlugin) {
-      if (item.isEnabled) {
-        isActive = true;
-        label = t('statusActivePlugin', 'Вкл (плагин)');
-        tooltip = t('tooltipWorkflowPluginActive', 'Воркфлоу активен, так как родительский плагин включен');
-      } else {
-        isActive = false;
-        label = t('statusDisabledPlugin', 'Выкл (плагин)');
-        tooltip = t('tooltipWorkflowPluginDisabled', 'Воркфлоу отключен, так как родительский плагин отключен');
-      }
+      variant = item.isEnabled ? 'active' : 'inactive';
+      label = item.isEnabled ? t('statusActivePlugin', 'Вкл (плагин)') : t('statusDisabledPlugin', 'Выкл (плагин)');
+      tooltip = item.isEnabled ? t('tooltipWorkflowPluginActive', 'Воркфлоу активен, так как родительский плагин включен') : t('tooltipWorkflowPluginDisabled', 'Воркфлоу отключен, так как родительский плагин отключен');
     } else if (item.isLocal) {
-      isActive = true;
+      variant = 'active';
       label = t('statusActiveWs', 'Вкл (проект)');
       tooltip = t('tooltipWorkflowWs', 'Локальный воркфлоу проекта (активен)');
     } else {
-      if (item.isEnabled !== false) {
-        isActive = true;
-        label = t('statusActive', 'Включен');
-        tooltip = t('tooltipWorkflowActive', 'Воркфлоу активен');
-      } else {
-        isActive = false;
-        label = t('statusDisabled', 'Отключен');
-        tooltip = t('tooltipWorkflowDisabled', 'Воркфлоу отключен');
-      }
+      variant = item.isEnabled !== false ? 'active' : 'inactive';
+      label = variant === 'active' ? t('statusActive', 'Включен') : t('statusDisabled', 'Отключен');
+      tooltip = variant === 'active' ? t('tooltipWorkflowActive', 'Воркфлоу активен') : t('tooltipWorkflowDisabled', 'Воркфлоу отключен');
     }
   } else if (category === 'mcp') {
     if (item.isBuiltin) {
-      isActive = true;
+      variant = 'active';
       label = t('statusBuiltin', 'Встроенный');
       tooltip = t('tooltipMcpBuiltin', 'Встроенный системный MCP сервер IDE (всегда активен)');
     } else if (item.isPlugin) {
-      if (item.isEnabled) {
-        isActive = true;
-        label = t('statusActivePlugin', 'Вкл (плагин)');
-        tooltip = t('tooltipMcpPluginActive', 'MCP сервер активен, так как родительский плагин включен');
-      } else {
-        isActive = false;
-        label = t('statusDisabledPlugin', 'Выкл (плагин)');
-        tooltip = t('tooltipMcpPluginDisabled', 'MCP сервер отключен, так как родительский плагин отключен');
-      }
+      variant = item.isEnabled ? 'active' : 'inactive';
+      label = item.isEnabled ? t('statusActivePlugin', 'Вкл (плагин)') : t('statusDisabledPlugin', 'Выкл (плагин)');
+      tooltip = item.isEnabled ? t('tooltipMcpPluginActive', 'MCP сервер активен, так как родительский плагин включен') : t('tooltipMcpPluginDisabled', 'MCP сервер отключен, так как родительский плагин отключен');
     } else {
       const isAct = item.enabled !== false;
-      isActive = isAct;
+      variant = isAct ? 'active' : 'inactive';
       label = isAct ? t('statusActive', 'Включен') : t('statusDisabled', 'Отключен');
       tooltip = isAct ? t('tooltipMcpActive', 'MCP сервер активен в конфигурации') : t('tooltipMcpDisabled', 'MCP сервер отключен в конфигурации (disabled: true)');
     }
   } else if (category === 'hook') {
     if (item.isProtected) {
-      isActive = true;
+      variant = 'active';
       label = t('statusBuiltin', 'Встроенный');
       tooltip = t('tooltipHookBuiltin', 'Встроенный системный хук IDE (всегда активен)');
     } else if (item.isPlugin) {
-      if (item.isEnabled) {
-        isActive = true;
-        label = t('statusActivePlugin', 'Вкл (плагин)');
-        tooltip = t('tooltipHookPluginActive', 'Хук активен, так как родительский плагин включен');
-      } else {
-        isActive = false;
-        label = t('statusDisabledPlugin', 'Выкл (плагин)');
-        tooltip = t('tooltipHookPluginDisabled', 'Хук отключен, так как родительский плагин отключен');
-      }
+      variant = item.isEnabled ? 'active' : 'inactive';
+      label = item.isEnabled ? t('statusActivePlugin', 'Вкл (плагин)') : t('statusDisabledPlugin', 'Выкл (плагин)');
+      tooltip = item.isEnabled ? t('tooltipHookPluginActive', 'Хук активен, так как родительский плагин включен') : t('tooltipHookPluginDisabled', 'Хук отключен, так как родительский плагин отключен');
     } else {
       const isAct = item.enabled !== false;
-      isActive = isAct;
+      variant = isAct ? 'active' : 'inactive';
       label = isAct ? t('statusActive', 'Включен') : t('statusDisabled', 'Отключен');
       tooltip = isAct ? t('tooltipHookActive', 'Хук активен в hooks.json (enabled: true)') : t('tooltipHookDisabled', 'Хук отключен в hooks.json (enabled: false)');
     }
   }
 
+  const dotClass = variant === 'active'
+    ? 'dot-active'
+    : (variant === 'warning' ? 'dot-warning' : (variant === 'manual' ? 'dot-manual' : 'dot-inactive'));
+
   return `
-    <span class="card-status-pill ${isActive ? 'active' : 'inactive'}" title="${escapeQuotes(tooltip)}">
-      <span class="status-dot ${isActive ? 'dot-active' : 'dot-inactive'}"></span>
+    <span class="card-status-pill ${variant}" title="${escapeQuotes(tooltip)}">
+      <span class="status-dot ${dotClass}"></span>
       <span>${escapeHtml(label)}</span>
       <span class="status-help-q">?</span>
     </span>
@@ -331,16 +373,200 @@ function getStatusPillHtml(item, category, currentWs) {
 }
 window.getStatusPillHtml = getStatusPillHtml;
 
+function getEngineAuxPillsHtml(item, category) {
+  if (!item) return '';
+  const pills = [];
+
+  const makeAuxPill = (variant, icon, text, tip) => `
+    <span class="card-status-pill aux-pill ${variant}" title="${escapeQuotes(tip)}">
+      ${icon ? `<span>${icon}</span>` : ''}
+      <span>${escapeHtml(text)}</span>
+      <span class="status-help-q">?</span>
+    </span>
+  `;
+
+  if (category === 'plugin') {
+    if (item.engineMismatch) {
+      const reasons = Array.isArray(item.engineMismatchReasons) && item.engineMismatchReasons.length > 0
+        ? item.engineMismatchReasons.join(' • ')
+        : 'agy CLI state differs';
+      pills.push(makeAuxPill(
+        'warning',
+        '⚡',
+        t('pillEngineMismatch', 'Расхождение с ядром'),
+        t('tooltipEngineMismatchPrefix', 'Переключатель / сканер расходится с реальным ответом ядра Antigravity (agy): ') + reasons
+      ));
+    } else if ((item.engineErrorsCount || 0) > 0 || (item.engineWarningsCount || 0) > 0) {
+      const hasErr = (item.engineErrorsCount || 0) > 0;
+      const cnt = hasErr ? item.engineErrorsCount : item.engineWarningsCount;
+      const findingsArr = item.engineFindings || [];
+      const lines = findingsArr.map(f => `[${f.severity}] ${f.file}: ${f.message}`).join('\n');
+      const hasContextImpactWarn = hasErr || findingsArr.some(f => !/doesn't match its folder/i.test(String(f.message || '')));
+      pills.push(makeAuxPill(
+        hasErr ? 'inactive' : (hasContextImpactWarn ? 'warning' : 'muted'),
+        hasErr ? '❌' : (hasContextImpactWarn ? '✂️' : ''),
+        (hasErr ? t('pillAgyErrors', 'agy: {count} ошиб.') : t('pillAgyFindings', 'agy: {count} замеч.')).replace('{count}', String(cnt)),
+        lines
+      ));
+    }
+  } else if (category === 'rule') {
+    if (!item.isSkippedByEngine && !item.isEmpty) {
+      if (item.activationMode === 'model_decision') {
+        pills.push(makeAuxPill(
+          'manual',
+          '🧠',
+          t('pillModeModelDecision', 'По решению ИИ'),
+          t('tooltipModeModelDecision', 'trigger: model_decision — прогрессивное раскрытие: в промпте только путь и описание, полный текст агент читает по требованию.')
+        ));
+      } else if (item.activationMode === 'glob') {
+        const gl = item.globs || '*';
+        const shortGl = gl.length > 18 ? gl.slice(0, 16) + '…' : gl;
+        pills.push(makeAuxPill(
+          'manual',
+          '🎯',
+          t('pillModeGlob', 'glob: {globs}').replace('{globs}', shortGl),
+          t('tooltipModeGlob', 'trigger: glob — активируется автоматически при работе с файлами по маске: {globs}').replace('{globs}', gl)
+        ));
+      }
+    }
+    if (item.isTruncated && item.effectiveBytes > 0) {
+      const totalKb = Math.round(item.effectiveBytes / 1000);
+      const cutKb = Math.max(1, Math.round((item.truncatedBytes || 0) / 1000));
+      const pct = item.loadedPercent || Math.round((24000 / item.effectiveBytes) * 100);
+      pills.push(makeAuxPill(
+        'warning',
+        '✂️',
+        t('pillTruncated', '24 / {totalKb} КБ ({pct}%)').replace('{totalKb}', String(totalKb)).replace('{pct}', String(pct)),
+        t('tooltipTruncatedRule', 'Превышен лимит ядра Antigravity (24 000 байт). Обрезано {cutKb} КБ.').replace('{cutKb}', String(cutKb))
+      ));
+    }
+  } else if (category === 'skill') {
+    if (item.isTruncated && item.bodyBytes > 0) {
+      const totalKb = Math.round(item.bodyBytes / 1000);
+      const cutKb = Math.max(1, Math.round((item.truncatedBytes || 0) / 1000));
+      const pct = item.loadedPercent || Math.round((24000 / item.bodyBytes) * 100);
+      pills.push(makeAuxPill(
+        'warning',
+        '✂️',
+        t('pillTruncated', '24 / {totalKb} КБ ({pct}%)').replace('{totalKb}', String(totalKb)).replace('{pct}', String(pct)),
+        t('tooltipTruncatedSkill', 'Тело SKILL.md превышает лимит ядра Antigravity (24 000 байт). Обрезано {cutKb} КБ.').replace('{cutKb}', String(cutKb))
+      ));
+    }
+    if (item.disableModelInvocation && item.userInvocable === false) {
+      pills.push(makeAuxPill(
+        'inactive',
+        '🔇',
+        t('pillMutedInFile', 'Закрыт в файле'),
+        t('tooltipMutedInFile', 'В SKILL.md стоят одновременно disable-model-invocation: true и user-invocable: false — навык скрыт и от модели, и из меню / во всех средах.')
+      ));
+    } else if (item.disableModelInvocation) {
+      pills.push(makeAuxPill(
+        'manual',
+        '⌨️',
+        t('pillSlashOnly', 'Только /slash'),
+        t('tooltipSlashOnly', 'disable-model-invocation: true — вызывается только вручную через /команду.')
+      ));
+    } else if (item.userInvocable === false) {
+      pills.push(makeAuxPill(
+        'manual',
+        '🤖',
+        t('pillModelOnly', 'Только ИИ (без /)'),
+        t('tooltipModelOnly', 'user-invocable: false — скрыт из меню ручного вызова /, но доступен для автовызова моделью.')
+      ));
+    }
+    if (item.kebabInvalid && !item.isBuiltin) {
+      pills.push(makeAuxPill(
+        'warning',
+        '⚠️',
+        t('pillKebabWarn', 'имя не kebab-case'),
+        t('tooltipKebabWarn', 'Строгие среды (например, DeepSeek Harness) отклоняют навыки с именем не в kebab-case (строчные a-z, 0-9 и дефис).')
+      ));
+    }
+    if (item.isCliOnly) {
+      pills.push(makeAuxPill(
+        'manual',
+        '💻',
+        t('pillCliOnly', 'Только CLI'),
+        t('tooltipCliOnly', 'Находится в папке навыков Antigravity CLI (~/.gemini/skills); загружается в CLI agy, но не читается в Antigravity 2.0 App.')
+      ));
+    }
+    if (item.nameFolderMismatch && !item.isBuiltin) {
+      const diskFolder = item.folderName || (item.physicalPath ? item.physicalPath.split(/[\/\\]/).pop() : (item.rawId || item.id || ''));
+      const fmName = item.name || '';
+      const tip = t('tooltipNameMismatch', 'Не страшно (инфо): имя во frontmatter («{name}») отличается от имени папки на диске («{folder}»). На работу навыка и контекстное окно это НЕ влияет.')
+        .replace('{name}', fmName)
+        .replace('{folder}', diskFolder);
+      pills.push(makeAuxPill(
+        'muted',
+        '',
+        t('pillNameMismatch', 'name ≠ папка'),
+        tip
+      ));
+    }
+  }
+
+  return pills.join('');
+}
+window.getEngineAuxPillsHtml = getEngineAuxPillsHtml;
+
+function renderDshMcpModeRowHtml(p) {
+  if (activeRuntimeTarget !== 'dsh' || !p || !p.hasMcp || !p.dshMcpModeView) return '';
+  const mv = p.dshMcpModeView;
+  const modeLabelOf = (m) => {
+    if (m === 'lazy') return t('dshMcpModeLazy', 'Lazy (только имена)');
+    if (m === 'eager') return t('dshMcpModeEager', 'Полный (Eager)');
+    if (m === 'per-tool') return 'per-tool';
+    return t('dshMcpModeBrief', 'Кратко (визитка)');
+  };
+  const baseStr = mv.fileMode ? ('файл: ' + modeLabelOf(mv.fileMode)) : modeLabelOf(mv.defaultMode || 'brief');
+  const autoText = t('dshMcpModeAuto', 'Авто ({base})').replace('{base}', baseStr);
+  const globalVal = mv.global || 'auto';
+  const projVal = mv.project || 'auto';
+  const hasWorkspace = workspaceFoldersList && workspaceFoldersList.length > 0;
+
+  return `
+    <div class="dsh-mcp-mode-row" onclick="event.stopPropagation();">
+      <span class="dsh-mcp-mode-label">${t('dshMcpContextLabel', 'Контекст MCP:')}</span>
+      <select class="dsh-mcp-mode-select" onchange="setDshMcpMode('${escapeQuotes(p.id)}', 'global', this.value, false, '${escapeQuotes(p.physicalPath || '')}', '${escapeQuotes(p.mcpConfigFile || '')}')">
+        <option value="auto" ${globalVal === 'auto' ? 'selected' : ''}>${escapeHtml(autoText)}</option>
+        <option value="brief" ${globalVal === 'brief' ? 'selected' : ''}>${escapeHtml(t('dshMcpModeBrief', 'Кратко (визитка)'))}</option>
+        <option value="lazy" ${globalVal === 'lazy' ? 'selected' : ''}>${escapeHtml(t('dshMcpModeLazy', 'Lazy (только имена)'))}</option>
+        <option value="eager" ${globalVal === 'eager' ? 'selected' : ''}>${escapeHtml(t('dshMcpModeEager', 'Полный (Eager)'))}</option>
+      </select>
+      ${hasWorkspace ? `
+        <div class="project-segmented-control">
+          <span class="project-seg-label">${t('projectPrefix', 'Проект:')}</span>
+          <div class="project-seg-group">
+            <button type="button" class="project-seg-btn ${projVal === 'auto' ? 'active' : ''}" onclick="setDshMcpMode('${escapeQuotes(p.id)}', 'project', 'auto', false)">${t('optAuto', 'По умолч.')}</button>
+            <button type="button" class="project-seg-btn ${projVal === 'brief' ? 'active' : ''}" onclick="setDshMcpMode('${escapeQuotes(p.id)}', 'project', 'brief', false)">Brief</button>
+            <button type="button" class="project-seg-btn ${projVal === 'lazy' ? 'active' : ''}" onclick="setDshMcpMode('${escapeQuotes(p.id)}', 'project', 'lazy', false)">Lazy</button>
+            <button type="button" class="project-seg-btn ${projVal === 'eager' ? 'active' : ''}" onclick="setDshMcpMode('${escapeQuotes(p.id)}', 'project', 'eager', false)">Eager</button>
+          </div>
+        </div>
+      ` : ''}
+      ${p.canWriteMcpFile ? `
+        <button type="button" class="dsh-mcp-save-file-btn" title="${escapeQuotes(t('dshMcpSaveToFileTip', 'Записать выбранный режим MCP прямо в mcp_config.json плагина'))}" onclick="setDshMcpMode('${escapeQuotes(p.id)}', 'file', '${escapeQuotes(mv.effective || 'brief')}', true, '${escapeQuotes(p.physicalPath || '')}', '${escapeQuotes(p.mcpConfigFile || '')}')">
+          ${t('dshMcpSaveToFile', '💾 В файл')}
+        </button>
+      ` : ''}
+    </div>
+  `;
+}
+window.renderDshMcpModeRowHtml = renderDshMcpModeRowHtml;
+
 function renderPluginCard(p, idx) {
   const skillsCount = p.skillsCount !== undefined ? p.skillsCount : (p.skills ? p.skills.length : 0);
   const rulesCount = p.rulesCount !== undefined ? p.rulesCount : (p.rules ? p.rules.length : 0);
   const hooksCount = p.hooksCount !== undefined ? p.hooksCount : (p.hooks ? p.hooks.length : 0);
+  const sidecarsCount = p.sidecarsCount !== undefined ? p.sidecarsCount : (p.sidecars ? p.sidecars.length : 0);
   const hasSkills = skillsCount > 0;
   const hasRules = rulesCount > 0;
   const hasHooks = hooksCount > 0;
+  const hasSidecars = sidecarsCount > 0;
+  const isBuiltinPlugin = Boolean(p.isBuiltin || p.source === 'builtin');
 
   let projectOverrideHtml = '';
-  if (workspaceFoldersList.length > 0 && !p.isLocal && p.physicalPath) {
+  if (workspaceFoldersList.length > 0 && !p.isLocal && !isBuiltinPlugin && p.physicalPath) {
     const currentWs = getActiveWorkspaceRoot();
     const overrideState = p.projectOverride || (p.projectActive === true ? 'enabled' : (p.projectActive === false ? 'disabled' : 'none'));
     const isAuto = overrideState === 'none';
@@ -360,7 +586,14 @@ function renderPluginCard(p, idx) {
   }
 
   let scopeBadgeHtml = '';
-  if (p.isLocal) {
+  if (isBuiltinPlugin) {
+    scopeBadgeHtml = `
+      <div class="res-tag active res-builtin" style="font-size: 10px; padding: 2px 6px;" title="${escapeHtml(p.physicalPath || '')}">
+        <span class="res-indicator"></span>
+        <span>${t('badgeBuiltin', 'Built-in')}</span>
+      </div>
+    `;
+  } else if (p.isLocal) {
     scopeBadgeHtml = `
       <div class="res-tag active res-local" style="font-size: 10px; padding: 2px 6px;" title="${escapeHtml(p.physicalPath || '')}">
         <span class="res-indicator"></span>
@@ -403,6 +636,7 @@ function renderPluginCard(p, idx) {
           
           <div class="card-status-subrow">
             ${getStatusPillHtml(p, 'plugin')}
+            ${getEngineAuxPillsHtml(p, 'plugin')}
           </div>
 
           ${hasUpdate ? `
@@ -444,6 +678,8 @@ function renderPluginCard(p, idx) {
           <div class="card-actions-middle">
             ${p.isLocal ? `
               <span class="card-badge-status">Workspace</span>
+            ` : (isBuiltinPlugin && p.canToggleGlobal === false ? `
+              <span class="card-badge-status">${t('badgeBuiltin', 'Built-in')}</span>
             ` : `
               <div id="switch-container-${p.id}">
                 <label class="switch" title="${p.source === 'global' && (p.isEnabledForProject || p.projectOverride === 'enabled') ? t('tooltipPluginGlobalToggleProjectWarn', 'Внимание: плагин подключен к проекту. Глобальное отключение заблокирует его и в проекте!') : ''}">
@@ -454,21 +690,23 @@ function renderPluginCard(p, idx) {
               <div id="loader-${p.id}" style="display: none; padding-right: 6px;">
                 <div class="spinner-small"></div>
               </div>
-            `}
+            `)}
           </div>
           <div class="card-actions-bottom">
-            <button class="card-action-btn plugin-move-btn" title="${t('move', 'Move')}" onclick="moveItem('${p.id}', 'plugin', null, ${p.isEnabled}, ${p.isLocal ? 'true' : 'false'}, '${escapeQuotes(p.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <polyline points="17 8 21 12 17 16"></polyline>
-                <line x1="3" y1="12" x2="21" y2="12"></line>
-              </svg>
-            </button>
-            <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteItem('plugin', '${p.id}', '${escapeQuotes(p.displayName)}', '${escapeQuotes(p.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
-                <polyline points="3 6 5 6 21 6"></polyline>
-                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-              </svg>
-            </button>
+            ${!isBuiltinPlugin && !p.isProtected ? `
+              <button class="card-action-btn plugin-move-btn" title="${t('move', 'Move')}" onclick="moveItem('${p.id}', 'plugin', null, ${p.isEnabled}, ${p.isLocal ? 'true' : 'false'}, '${escapeQuotes(p.physicalPath)}')">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polyline points="17 8 21 12 17 16"></polyline>
+                  <line x1="3" y1="12" x2="21" y2="12"></line>
+                </svg>
+              </button>
+              <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteItem('plugin', '${p.id}', '${escapeQuotes(p.displayName)}', '${escapeQuotes(p.physicalPath)}')">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
+                  <polyline points="3 6 5 6 21 6"></polyline>
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                </svg>
+              </button>
+            ` : ''}
           </div>
         </div>
       </div>
@@ -500,6 +738,12 @@ function renderPluginCard(p, idx) {
               <span>MCP</span>
             </div>
           ` : ''}
+          ${hasSidecars ? `
+            <div class="res-tag active res-mcp">
+              <span class="res-indicator"></span>
+              <span>${sidecarsCount} ${t('sidecarsCount', 'Sidecars')}</span>
+            </div>
+          ` : ''}
           <div class="plugin-meta-chip">
             <span>v${escapeHtml(p.version || '1.0.0')}</span>
             ${p.author ? `<span>•</span> <span>${escapeHtml(p.author)}</span>` : ''}
@@ -510,6 +754,7 @@ function renderPluginCard(p, idx) {
             ${projectOverrideHtml}
           </div>
         ` : ''}
+        ${renderDshMcpModeRowHtml(p)}
       </div>
 
       <div class="card-bottom-actions">
@@ -558,6 +803,7 @@ function renderRuleCard(r, idx) {
           </div>
           <div class="card-status-subrow">
             ${getStatusPillHtml(r, 'rule')}
+            ${getEngineAuxPillsHtml(r, 'rule')}
           </div>
           <div class="plugin-desc" title="${escapeHtml(r.description || '')}">${escapeHtml(r.description || '') || t('noDescription', 'No description.')}</div>
         </div>
@@ -653,6 +899,28 @@ function renderRuleCard(r, idx) {
 }
 window.renderRuleCard = renderRuleCard;
 
+function renderSkillFileMarksRowHtml(s) {
+  if (!s || s.isBuiltin || s.isProtected || !s.physicalPath) return '';
+  const modelChecked = !s.disableModelInvocation;
+  const userChecked = s.userInvocable !== false;
+  return `
+    <div class="skill-file-marks-row" onclick="event.stopPropagation();">
+      <span class="skill-file-marks-label">${t('skillFileMarksLabel', 'метки в файле:')}</span>
+      <label class="skill-mark-toggle" title="${escapeQuotes(t('tooltipSkillMarkModel', 'disable-model-invocation: разрешает или скрывает автоматический вызов навыка моделью'))}">
+        <input type="checkbox" ${modelChecked ? 'checked' : ''} onchange="toggleSkillFileMark('${escapeQuotes(s.id || s.name || '')}', '${escapeQuotes(s.physicalPath)}', 'model', this.checked)">
+        <span class="skill-mark-track"></span>
+        <span class="skill-mark-text">${t('skillMarkModel', 'модель')}</span>
+      </label>
+      <label class="skill-mark-toggle" title="${escapeQuotes(t('tooltipSkillMarkUser', 'user-invocable: разрешает или скрывает навык из меню ручного вызова /'))}">
+        <input type="checkbox" ${userChecked ? 'checked' : ''} onchange="toggleSkillFileMark('${escapeQuotes(s.id || s.name || '')}', '${escapeQuotes(s.physicalPath)}', 'user', this.checked)">
+        <span class="skill-mark-track"></span>
+        <span class="skill-mark-text">${t('skillMarkUser', 'ручной вызов')}</span>
+      </label>
+    </div>
+  `;
+}
+window.renderSkillFileMarksRowHtml = renderSkillFileMarksRowHtml;
+
 function renderSkillCard(s, idx) {
   const scopeBadge = getScopeBadgeHtml(s);
   const repoInfo = resolveItemRepoUrl(s);
@@ -684,7 +952,7 @@ function renderSkillCard(s, idx) {
         <div class="plugin-meta">
           <div class="plugin-name" style="margin-bottom: 4px; display: inline-flex; align-items: center; gap: 6px;" title="/${s.name}">
             <span class="card-index-num">#${idx}</span>
-            <span class="slash-cmd" style="font-size: 11px; padding: 2px 6px; font-weight: 700;">/${s.name}</span>
+            <span class="slash-cmd ${s.userInvocable === false ? 'slash-cmd-muted' : ''}" style="font-size: 11px; padding: 2px 6px; font-weight: 700;">/${s.name}</span>
             <button class="copy-name-btn" onclick="copyText(this, '/${s.name}')" title="${t('copyName', 'Copy name')}">
               <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
@@ -695,6 +963,7 @@ function renderSkillCard(s, idx) {
           </div>
           <div class="card-status-subrow">
             ${getStatusPillHtml(s, 'skill')}
+            ${getEngineAuxPillsHtml(s, 'skill')}
           </div>
           <div class="plugin-desc" title="${escapeHtml(s.description)}">${escapeHtml(s.description)}</div>
         </div>
@@ -798,6 +1067,7 @@ function renderSkillCard(s, idx) {
             ${skillProjectOverrideHtml}
           </div>
         ` : ''}
+        ${renderSkillFileMarksRowHtml(s)}
       </div>
     </div>
   `;
@@ -915,6 +1185,36 @@ function renderMcpCard(m, idx) {
   const scopeBadge = getScopeBadgeHtml(m);
   const cmdArgs = (m.args || []).join(' ');
   const fullCmd = (m.command || '') + (cmdArgs ? ' ' + cmdArgs : '');
+  let dshPoolBadgeHtml = '';
+  let dshRestartBtnHtml = '';
+  if (activeRuntimeTarget === 'dsh') {
+    const modeTag = m.dshEffectiveMode
+      ? `<span class="res-tag active" style="font-size: 10px; padding: 1px 6px; background: rgba(59, 130, 246, 0.14); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.3);">MCP: ${escapeHtml(m.dshEffectiveMode)}</span>`
+      : '';
+    let poolPill = '';
+    if (isDshPluginHost) {
+      if (m.dshPoolStatus === 'connected') {
+        const lbl = t('dshPoolActive', 'Активен ({tools} инстр. · чатов: {chats})')
+          .replace('{tools}', String(m.dshToolCount || 0))
+          .replace('{chats}', String(m.dshConsumers || 0));
+        poolPill = `<span class="res-tag active" style="font-size: 10px; padding: 1px 6px; background: rgba(16, 185, 129, 0.15); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.35);">● ${escapeHtml(lbl)}</span>`;
+      } else if (m.dshPoolStatus === 'error' || m.dshPoolStatus === 'reconnecting') {
+        poolPill = `<span class="res-tag active" style="font-size: 10px; padding: 1px 6px; background: rgba(239, 68, 68, 0.16); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.38);" title="${escapeHtml(m.dshPoolError || '')}">⚠ ${escapeHtml(t('dshPoolError', 'Ошибка MCP'))}</span>`;
+      } else if (m.isEnabled) {
+        poolPill = `<span class="res-tag" style="font-size: 10px; padding: 1px 6px;">⏳ ${escapeHtml(t('dshPoolDeferred', 'Отложен (старт на 1-м шаге)'))}</span>`;
+      }
+      if (m.dshPoolStatus) {
+        dshRestartBtnHtml = `
+          <button class="card-action-btn" title="${escapeHtml(t('dshRestartMcpTip', 'Перезапустить общий процесс MCP-сервера для всех чатов DSH'))}" onclick="restartDshMcpServer('${escapeQuotes(m.dshPoolKey || m.name)}')">
+            ↻
+          </button>
+        `;
+      }
+    }
+    if (modeTag || poolPill) {
+      dshPoolBadgeHtml = `<div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px;">${modeTag}${poolPill}</div>`;
+    }
+  }
 
   return `
     <div class="glass-card plugin-card ${getCardStateClass(m)}">
@@ -933,6 +1233,7 @@ function renderMcpCard(m, idx) {
           <div class="card-status-subrow">
             ${getStatusPillHtml(m, 'mcp')}
           </div>
+          ${dshPoolBadgeHtml}
           <div class="plugin-desc" style="font-family: monospace; font-size: 11px;" title="${escapeHtml(fullCmd)}">
             ${escapeHtml(fullCmd) || t('noCommand', 'No command specified')}
           </div>
@@ -940,6 +1241,7 @@ function renderMcpCard(m, idx) {
         
         <div class="card-right-group">
           <div class="card-actions-top">
+            ${dshRestartBtnHtml}
             <button class="card-action-btn" title="${t('openInEditor', 'Open in Editor')}" onclick="openFileInEditor('mcp', '${escapeQuotes(m.physicalPath)}', '${escapeQuotes(m.name)}')">
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
@@ -1112,6 +1414,9 @@ function renderCurrentTab() {
 
   const btnGrouping = document.getElementById('btn-toggle-grouping');
   if (btnGrouping) btnGrouping.style.display = 'inline-flex';
+
+  const btnCreateModal = document.getElementById('btn-open-create-modal');
+  if (btnCreateModal) btnCreateModal.style.display = 'inline-flex';
 
   const btnCreateLabel = document.getElementById('btn-create-label');
   if (btnCreateLabel) btnCreateLabel.textContent = t('btnCreateNew', 'Create New');

@@ -30,6 +30,21 @@ function handleIncomingMessage(message) {
       workspaceFoldersList = message.workspaceFolders || [];
       conflictsList = message.conflicts || [];
       connectedFoldersList = message.connectedFolders || [];
+      if (message.isDshPluginHost !== undefined) {
+        isDshPluginHost = Boolean(message.isDshPluginHost);
+      }
+      if (message.isDesktopHost !== undefined) {
+        isDesktopHost = Boolean(message.isDesktopHost);
+      }
+      if (message.runtimeTarget) {
+        activeRuntimeTarget = message.runtimeTarget;
+      }
+      dshStateInfo = message.dshStateInfo || null;
+      dshLiveSession = message.dshLiveSession || null;
+      if (message.dshPanelTheme) {
+        dshPanelTheme = message.dshPanelTheme;
+        window.DSH_PANEL_THEME = dshPanelTheme;
+      }
       if (message.antigravityProjects !== undefined) {
         antigravityProjectsList = message.antigravityProjects || [];
         customFoldersList = message.customFolders || [];
@@ -37,6 +52,9 @@ function handleIncomingMessage(message) {
       }
       if (message.liveContext) {
         window.currentLiveContext = message.liveContext;
+        if (typeof updateEngineWarningToolbarBadge === 'function') {
+          updateEngineWarningToolbarBadge();
+        }
       }
       if (message.updatesState) {
         updatesData = message.updatesState;
@@ -45,6 +63,7 @@ function handleIncomingMessage(message) {
       clearAllItemLoaders();
       
       try {
+        try { if (typeof renderEnvironmentSidebar === 'function') renderEnvironmentSidebar(); } catch (e) { console.error('renderEnvironmentSidebar error:', e); }
         try { renderAntigravityProjectsSelector(); } catch (e) { console.error('renderAntigravityProjectsSelector error:', e); }
         try { renderConnectedFolders(); } catch (e) { console.error('renderConnectedFolders error:', e); }
         try { renderWorkspaceSelector(); } catch (e) { console.error('renderWorkspaceSelector error:', e); }
@@ -120,6 +139,9 @@ function handleIncomingMessage(message) {
 
     case 'liveContextData':
       window.currentLiveContext = message.data;
+      if (typeof updateEngineWarningToolbarBadge === 'function') {
+        updateEngineWarningToolbarBadge();
+      }
       renderLiveContextModal();
       break;
 

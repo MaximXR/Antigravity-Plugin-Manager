@@ -152,7 +152,11 @@ function renderPluginDetailsView() {
   if (detailView) detailView.style.display = 'block';
 
   const pluginDisplayName = plugin.displayName || plugin.name || plugin.id;
-  const rawId = plugin.id || plugin.name;
+  const rawId = plugin.rawId || plugin.name || plugin.id;
+  const isBuiltinPlugin = Boolean(plugin.isBuiltin || plugin.source === 'builtin');
+  if (isBuiltinPlugin && activeEditingField) {
+    activeEditingField = null;
+  }
 
   // Unified Header elements update
   const backBtn = document.getElementById('nav-btn-back');
@@ -165,6 +169,16 @@ function renderPluginDetailsView() {
 
   const btnGrouping = document.getElementById('btn-toggle-grouping');
   if (btnGrouping) btnGrouping.style.display = 'none';
+
+  const btnCreateModal = document.getElementById('btn-open-create-modal');
+  if (btnCreateModal) btnCreateModal.style.display = isBuiltinPlugin ? 'none' : 'inline-flex';
+  const detailCreateSkillBtn = document.getElementById('detail-btn-create-skill');
+  if (detailCreateSkillBtn) detailCreateSkillBtn.style.display = isBuiltinPlugin ? 'none' : 'flex';
+
+  // Hide inline-edit pencils for read-only built-in plugins
+  document.querySelectorAll('#plugin-hero-card .edit-icon-btn').forEach((btn) => {
+    btn.style.display = isBuiltinPlugin ? 'none' : '';
+  });
 
   const btnCreateLabel = document.getElementById('btn-create-label');
   if (btnCreateLabel) btnCreateLabel.textContent = t('createSkill', 'Create Skill');
@@ -244,7 +258,7 @@ function renderPluginDetailsView() {
     } else {
       heroAuthorContainer.style.display = 'none';
       if (heroAddAuthorBtn) {
-        heroAddAuthorBtn.style.display = 'inline-flex';
+        heroAddAuthorBtn.style.display = isBuiltinPlugin ? 'none' : 'inline-flex';
         heroAddAuthorBtn.onclick = (e) => {
           e.stopPropagation();
           startFieldEdit('author');
@@ -303,7 +317,7 @@ function renderPluginDetailsView() {
   } else {
     if (heroRepoContainer) heroRepoContainer.style.display = 'none';
     if (heroAddRepoBtn) {
-      heroAddRepoBtn.style.display = 'inline-flex';
+      heroAddRepoBtn.style.display = isBuiltinPlugin ? 'none' : 'inline-flex';
       heroAddRepoBtn.onclick = (e) => {
         e.stopPropagation();
         startFieldEdit('repository');
@@ -314,7 +328,14 @@ function renderPluginDetailsView() {
   // Hero Scope Badge
   const scopeContainer = document.getElementById('hero-scope-badge');
   if (scopeContainer) {
-    if (plugin.isLocal) {
+    if (isBuiltinPlugin) {
+      scopeContainer.innerHTML = `
+        <div class="res-tag active res-builtin" style="font-size: 10px; padding: 2px 6px;">
+          <span class="res-indicator"></span>
+          <span>${t('badgeBuiltin', 'Built-in')}</span>
+        </div>
+      `;
+    } else if (plugin.isLocal) {
       scopeContainer.innerHTML = `
         <div class="res-tag active res-local" style="font-size: 10px; padding: 2px 6px;">
           <span class="res-indicator"></span>
@@ -348,9 +369,9 @@ function renderPluginDetailsView() {
   const heroSwitch = document.getElementById('hero-switch-container');
   const heroWsBadge = document.getElementById('hero-workspace-badge');
   const heroToggle = document.getElementById('hero-plugin-toggle');
-  if (plugin.isLocal) {
+  if (plugin.isLocal || (isBuiltinPlugin && plugin.canToggleGlobal === false)) {
     if (heroSwitch) heroSwitch.style.display = 'none';
-    if (heroWsBadge) heroWsBadge.style.display = 'block';
+    if (heroWsBadge) heroWsBadge.style.display = plugin.isLocal ? 'block' : 'none';
   } else {
     if (heroSwitch) heroSwitch.style.display = 'flex';
     if (heroWsBadge) heroWsBadge.style.display = 'none';
@@ -368,7 +389,7 @@ function renderPluginDetailsView() {
   const heroProjContainer = document.getElementById('hero-project-override-container');
   if (heroProjContainer) {
     const activeWs = getActiveWorkspaceRoot();
-    if (activeWs && !plugin.isLocal && plugin.physicalPath) {
+    if (activeWs && !plugin.isLocal && !isBuiltinPlugin && plugin.physicalPath) {
       heroProjContainer.style.display = 'block';
       const overrideState = plugin.projectOverride || (plugin.projectActive === true ? 'enabled' : (plugin.projectActive === false ? 'disabled' : 'none'));
       const isAuto = overrideState === 'none';
@@ -434,12 +455,14 @@ function renderPluginDetailsView() {
   }
   const btnHeroMove = document.getElementById('btn-hero-move');
   if (btnHeroMove) {
+    btnHeroMove.style.display = (isBuiltinPlugin || plugin.isProtected) ? 'none' : 'inline-flex';
     btnHeroMove.onclick = () => {
       moveItem(plugin.id, 'plugin', null, plugin.isEnabled, plugin.isLocal, plugin.physicalPath);
     };
   }
   const btnHeroDelete = document.getElementById('btn-hero-delete');
   if (btnHeroDelete) {
+    btnHeroDelete.style.display = (isBuiltinPlugin || plugin.isProtected) ? 'none' : 'inline-flex';
     btnHeroDelete.onclick = () => {
       deleteItem('plugin', plugin.id, plugin.displayName, plugin.physicalPath);
     };
@@ -495,7 +518,7 @@ function renderPluginDetailsView() {
           <div class="plugin-top">
             <div class="plugin-meta">
               <div class="plugin-name" style="margin-bottom: 4px; display: inline-flex; align-items: center; gap: 6px;" title="/${s.name}">
-                <span class="slash-cmd" style="font-size: 11px; padding: 2px 6px; font-weight: 700;">/${s.name}</span>
+                <span class="slash-cmd ${s.userInvocable === false ? 'slash-cmd-muted' : ''}" style="font-size: 11px; padding: 2px 6px; font-weight: 700;">/${s.name}</span>
                 <button class="copy-name-btn" onclick="copyText(this, '/${s.name}')" title="${t('copyName', 'Copy name')}">
                   <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
@@ -506,6 +529,7 @@ function renderPluginDetailsView() {
               </div>
               <div class="card-status-subrow">
                 ${getStatusPillHtml(s, 'skill')}
+                ${typeof getEngineAuxPillsHtml === 'function' ? getEngineAuxPillsHtml(s, 'skill') : ''}
               </div>
               <div class="plugin-desc" title="${escapeHtml(s.description)}">${escapeHtml(s.description)}</div>
             </div>
@@ -553,8 +577,8 @@ function renderPluginDetailsView() {
               </div>
             </div>
           </div>
-          ${(plugin.isLocal || sRepoInfo) ? `
-            <div class="card-footer-tags">
+          <div class="card-footer-tags">
+            ${(plugin.isLocal || sRepoInfo) ? `
               <div class="resource-tags">
                 ${plugin.isLocal ? `
                   <div class="res-tag active res-local" style="font-size: 10px; padding: 2px 5px;">
@@ -572,8 +596,9 @@ function renderPluginDetailsView() {
                   </div>
                 ` : ''}
               </div>
-            </div>
-          ` : ''}
+            ` : ''}
+            ${typeof renderSkillFileMarksRowHtml === 'function' ? renderSkillFileMarksRowHtml(s) : ''}
+          </div>
         </div>
       `;
     }).join('');
@@ -604,9 +629,18 @@ function renderPluginDetailsView() {
   }
 
   // Render Rules
-  let rulesList = plugin.rules || [];
-  if (rulesList.length === 0 && rulesData && rulesData.length > 0) {
+  let rulesList = [];
+  if (rulesData && rulesData.length > 0) {
     rulesList = rulesData.filter(r => r.pluginId === plugin.id || r.pluginId === plugin.name);
+  }
+  if (rulesList.length === 0) {
+    rulesList = (plugin.rules || []).map(r => ({
+      ...r,
+      isPlugin: true,
+      pluginId: plugin.id,
+      scopeActive: Boolean(plugin.isEnabled),
+      isEnabled: Boolean(plugin.isEnabled && !r.isEmpty && !r.isSkippedByEngine && r.activationMode !== 'manual')
+    }));
   }
   if (query) {
     rulesList = rulesList.filter(r =>
@@ -620,14 +654,12 @@ function renderPluginDetailsView() {
   const rulesContainer = document.getElementById('detail-rules-list');
   if (hasRules) {
     rulesContainer.innerHTML = rulesList.map(r => {
-      const isAct = plugin.isEnabled;
       const rFileName = r.physicalPath ? r.physicalPath.split(/[\/\\]/).pop() : (r.name || r.displayName);
       const rTag = '@' + rFileName;
       return `
       <div class="resource-item">
         <div class="resource-info">
-          <div class="resource-name" style="display: flex; align-items: center; gap: 6px;" title="${escapeHtml(r.displayName)}">
-            <span style="width: 7px; height: 7px; border-radius: 50%; background: ${isAct ? '#34d399' : '#ef4444'}; box-shadow: 0 0 6px ${isAct ? 'rgba(52,211,153,0.6)' : 'rgba(239,68,68,0.6)'}; display: inline-block; flex-shrink: 0;"></span>
+          <div class="resource-name" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;" title="${escapeHtml(r.displayName)}">
             <span>${escapeHtml(r.displayName)}</span>
             <button class="copy-name-btn" onclick="copyText(this, '${escapeQuotes(rTag)}')" title="${t('copyRuleTag', 'Copy context tag (@rule)')}">
               <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -635,6 +667,8 @@ function renderPluginDetailsView() {
                 <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
               </svg>
             </button>
+            ${getStatusPillHtml(r, 'rule')}
+            ${typeof getEngineAuxPillsHtml === 'function' ? getEngineAuxPillsHtml(r, 'rule') : ''}
           </div>
           ${r.description ? `<div class="resource-desc" title="${escapeHtml(r.description)}">${escapeHtml(r.description)}</div>` : ''}
         </div>
@@ -869,8 +903,58 @@ function renderPluginDetailsView() {
     }
   }
 
+  // Render Sidecars
+  let sidecarsList = plugin.sidecars || [];
+  if (query) {
+    sidecarsList = sidecarsList.filter((sc) =>
+      String(sc.displayName || '').toLowerCase().includes(query) ||
+      String(sc.name || '').toLowerCase().includes(query) ||
+      String(sc.description || '').toLowerCase().includes(query)
+    );
+  }
+  const hasSidecars = sidecarsList.length > 0;
+  const sidecarsSection = document.getElementById('detail-sidecars-section');
+  if (sidecarsSection) {
+    sidecarsSection.style.display = hasSidecars ? 'block' : 'none';
+    const sidecarsContainer = document.getElementById('detail-sidecars-list');
+    if (sidecarsContainer && hasSidecars) {
+      sidecarsContainer.innerHTML = sidecarsList.map((sc) => {
+        const isAct = Boolean(plugin.isEnabled);
+        return `
+        <div class="resource-item">
+          <div class="resource-info">
+            <div class="resource-name" style="display: flex; align-items: center; gap: 6px;" title="${escapeHtml(sc.displayName || sc.name)}">
+              <span style="width: 7px; height: 7px; border-radius: 50%; background: ${isAct ? '#34d399' : '#ef4444'}; box-shadow: 0 0 6px ${isAct ? 'rgba(52,211,153,0.6)' : 'rgba(239,68,68,0.6)'}; display: inline-block; flex-shrink: 0;"></span>
+              <span>${escapeHtml(sc.displayName || sc.name)}</span>
+              <span class="slash-cmd" style="font-size: 10px; padding: 1px 5px; font-weight: 600;">${escapeHtml(sc.id || sc.name)}</span>
+              ${sc.hasWebUi ? `<span class="res-tag active res-mcp" style="font-size: 9px; padding: 1px 5px;">${escapeHtml(t('sidecarWebUiBadge', 'UI Panel'))}</span>` : ''}
+            </div>
+            <div class="resource-desc" title="${escapeHtml(sc.description || '')}">${escapeHtml(sc.description || sc.command || 'sidecar.json')}</div>
+          </div>
+          <div class="resource-actions">
+            <button class="card-action-btn" title="${t('openInEditor', 'Open in Editor')}" onclick="openFileInEditor('mcp', '${escapeQuotes(sc.physicalPath)}')">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <line x1="16" y1="13" x2="8" y2="13"></line>
+                <line x1="16" y1="17" x2="8" y2="17"></line>
+                <polyline points="10 9 9 9 8 9"></polyline>
+              </svg>
+            </button>
+            <button class="card-action-btn" title="${t('openFolder', 'Open Folder')}" onclick="openItemFolder('plugin', '${escapeQuotes(sc.id || sc.name)}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(sc.physicalPath)}')">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+              </svg>
+            </button>
+          </div>
+        </div>
+      `;
+      }).join('');
+    }
+  }
+
   // Toggle empty state banner
-  const hasAnyResources = hasSkills || hasRules || hasWorkflows || hasMcp || hasHooks;
+  const hasAnyResources = hasSkills || hasRules || hasWorkflows || hasMcp || hasHooks || hasSidecars;
   const emptyBanner = document.getElementById('detail-no-resources');
   if (emptyBanner) {
     emptyBanner.style.display = hasAnyResources ? 'none' : 'block';
@@ -884,7 +968,7 @@ function startFieldEdit(fieldName) {
   if (!config) return;
 
   const plugin = pluginsData.find(p => p.id === activePluginId || p.name === activePluginId);
-  if (!plugin) return;
+  if (!plugin || plugin.isBuiltin || plugin.isProtected) return;
 
   // If another field is currently being edited, silently apply it first
   if (activeEditingField && activeEditingField !== fieldName) {

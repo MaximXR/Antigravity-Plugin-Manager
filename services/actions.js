@@ -31,9 +31,18 @@ const {
   removeEntryFromJsonConfig,
   addExcludeToJsonConfig,
   removeExcludeFromJsonConfig,
+  cleanupOrphanedExcludesInJsonConfig,
   ensureDefaultPluginsFolderInGlobalConfig,
   cleanupDefaultPluginsFolderInGlobalConfig,
-  getBuiltinPath
+  getBuiltinPath,
+  getBuiltinPaths,
+  isIdeRuntime,
+  isSubpathOf,
+  isSameOrSubpathOf,
+  getConfigResolutionBaseDir,
+  getAntigravityPluginConfigState,
+  getSkillMdPath,
+  sharedArtifactCore
 } = require('./fsUtils');
 
 // Native toggle global plugin:
@@ -43,12 +52,46 @@ const {
 // or enabled: false in config.json (which act as universal machine-wide blacklists).
 // Instead, toggles strictly via entry.exclude in plugins.json, allowing per-project overrides (Case C4)!
 async function togglePluginGlobal(pluginId, enable, lang, physicalPath = null) {
-  if (pluginId && (pluginId.startsWith('builtin-') || pluginId.includes('builtin'))) {
+  let targetDir = physicalPath;
+  if ((!targetDir || !fs.existsSync(targetDir)) && pluginId && pluginId.startsWith('builtin-plugin-')) {
+    const rawDirName = pluginId.slice('builtin-plugin-'.length);
+    const candidateBuiltinDir = path.join(getBuiltinPath(), 'plugins', rawDirName);
+    if (fs.existsSync(candidateBuiltinDir)) {
+      targetDir = candidateBuiltinDir;
+    }
+  }
+
+  const builtinDirs = getBuiltinPaths();
+  const isBuiltinPluginPath = Boolean(
+    targetDir && builtinDirs.some((bp) => isSubpathOf(targetDir, path.join(bp, 'plugins')))
+  );
+
+  if (isBuiltinPluginPath) {
+    // Built-in plugins are read-only on disk; Antigravity 2.0 / CLI toggles them strictly via config.json
+    if (isIdeRuntime()) {
+      throw new Error(getTranslation('cannotModifyBuiltin', lang));
+    }
+    const builtinDirName = path.basename(targetDir);
+    let builtinManifestName = null;
+    try {
+      const pJson = JSON.parse(fs.readFileSync(path.join(targetDir, 'plugin.json'), 'utf8'));
+      if (pJson && pJson.name) builtinManifestName = pJson.name;
+    } catch (_) {}
+    setAntigravityPluginEnabled(builtinDirName, enable);
+    if (builtinManifestName && builtinManifestName !== builtinDirName) {
+      removeAntigravityPluginFromConfig(builtinManifestName);
+    }
+    if (pluginId && pluginId !== builtinDirName && pluginId !== builtinManifestName) {
+      removeAntigravityPluginFromConfig(pluginId);
+    }
+    return;
+  }
+
+  if (pluginId && (pluginId.startsWith('builtin-') || pluginId.includes('builtin')) || isProtectedResource(targetDir)) {
     throw new Error(getTranslation('cannotModifyBuiltin', lang));
   }
 
   // 1. Resolve physical path of plugin directory
-  let targetDir = physicalPath;
   const activePluginsPath = getActivePluginsPath();
   if (!targetDir || !fs.existsSync(targetDir)) {
     const defaultPath = path.join(activePluginsPath, pluginId);
@@ -60,10 +103,12 @@ async function togglePluginGlobal(pluginId, enable, lang, physicalPath = null) {
   if (!targetDir || !fs.existsSync(targetDir)) {
     const globalPluginsJson = getGlobalPluginsJsonPath();
     const cfg = readJsonConfigFile(globalPluginsJson);
+    const baseDir = getConfigResolutionBaseDir(globalPluginsJson);
     if (cfg && cfg.entries) {
       for (const ent of cfg.entries) {
-        if (ent.path) {
-          const resolved = resolveJsonConfigPath(ent.path);
+        const entPath = typeof ent === 'string' ? ent : ent.path;
+        if (entPath) {
+          const resolved = resolveJsonConfigPath(entPath, baseDir);
           const candidate = path.join(resolved, pluginId);
           if (fs.existsSync(candidate)) {
             targetDir = candidate;
@@ -74,7 +119,7 @@ async function togglePluginGlobal(pluginId, enable, lang, physicalPath = null) {
     }
   }
 
-  const isDefaultGlobal = targetDir && path.normalize(targetDir).toLowerCase().startsWith(path.normalize(activePluginsPath).toLowerCase());
+  const isDefaultGlobal = !!(targetDir && isSubpathOf(targetDir, activePluginsPath));
   const dirName = targetDir ? path.basename(targetDir) : pluginId;
   let manifestName = null;
   if (targetDir && fs.existsSync(targetDir)) {
@@ -93,22 +138,22 @@ async function togglePluginGlobal(pluginId, enable, lang, physicalPath = null) {
       setPluginManifestDisabled(targetDir, !enable);
     }
 
-    // 3. Write to config.json (Antigravity Desktop 2.0 / CLI)
+    // 3. Write to config.json (Antigravity Desktop 2.0 / CLI, keyed by directory name)
     setAntigravityPluginEnabled(dirName, enable);
     if (manifestName && manifestName !== dirName) {
-      setAntigravityPluginEnabled(manifestName, enable);
+      removeAntigravityPluginFromConfig(manifestName);
     }
     if (pluginId && pluginId !== dirName && pluginId !== manifestName) {
-      setAntigravityPluginEnabled(pluginId, enable);
+      removeAntigravityPluginFromConfig(pluginId);
     }
 
-    // 4. Sync with global plugins.json exclude list (root exclude)
-    for (const n of namesToSync) {
-      if (enable) {
+    // 4. Sync with global plugins.json exclude list
+    if (enable) {
+      for (const n of namesToSync) {
         removeExcludeFromJsonConfig(globalPluginsJson, n, targetDir);
-      } else {
-        addExcludeToJsonConfig(globalPluginsJson, n, targetDir);
       }
+    } else {
+      addExcludeToJsonConfig(globalPluginsJson, dirName, targetDir);
     }
   } else {
     // Connected Library Plugin:
@@ -122,40 +167,57 @@ async function togglePluginGlobal(pluginId, enable, lang, physicalPath = null) {
     if (manifestName) removeAntigravityPluginFromConfig(manifestName);
     if (pluginId) removeAntigravityPluginFromConfig(pluginId);
 
-    // Sync strictly via entry.exclude in plugins.json
-    for (const n of namesToSync) {
-      if (enable) {
-        removeExcludeFromJsonConfig(globalPluginsJson, n);
-      } else {
-        addExcludeToJsonConfig(globalPluginsJson, n, targetDir);
+    // Sync strictly via entry.exclude (by directory name per Antigravity json_configs spec)
+    if (enable) {
+      for (const n of namesToSync) {
+        removeExcludeFromJsonConfig(globalPluginsJson, n, targetDir);
       }
+    } else {
+      addExcludeToJsonConfig(globalPluginsJson, dirName, targetDir);
     }
   }
+  cleanupOrphanedExcludesInJsonConfig(globalPluginsJson);
 }
 
 // Toggle plugin for a specific project (or multiple project folders) via .agents/plugins.json
 async function togglePluginProject(wsRootOrRoots, pluginPhysicalPath, pluginId, action, lang) {
+  if ((pluginId && pluginId.startsWith('builtin-')) || isProtectedResource(pluginPhysicalPath)) {
+    throw new Error(getTranslation('cannotModifyBuiltin', lang));
+  }
   if (!wsRootOrRoots || (Array.isArray(wsRootOrRoots) && wsRootOrRoots.length === 0)) {
     throw new Error(lang === 'ru' ? 'Нет открытой рабочей области.' : 'No open workspace folder.');
   }
   const roots = Array.isArray(wsRootOrRoots) ? wsRootOrRoots : [wsRootOrRoots];
+  const activePluginsPath = getActivePluginsPath();
+  const isDefaultGlobal = !!(pluginPhysicalPath && isSubpathOf(pluginPhysicalPath, activePluginsPath));
+  const dirName = pluginPhysicalPath ? path.basename(pluginPhysicalPath) : pluginId;
+  const idToUse = pluginId || dirName;
+
+  // If enabling a Connected Library plugin for a project while config.json has a machine-wide enabled: false,
+  // migrate that machine-wide block into global plugins.json entry.exclude so project override works!
+  if ((action === 'enable' || action === true) && !isDefaultGlobal && pluginPhysicalPath) {
+    const cfgState = getAntigravityPluginConfigState(dirName);
+    if (cfgState.hasExplicitState && cfgState.enabled === false) {
+      addExcludeToJsonConfig(getGlobalPluginsJsonPath(), dirName, pluginPhysicalPath);
+      removeAntigravityPluginFromConfig(dirName);
+    }
+  }
+
   for (const wsRoot of roots) {
     if (!wsRoot) continue;
     const configPath = getWorkspacePluginConfigPath(wsRoot);
-    const dirName = pluginPhysicalPath ? path.basename(pluginPhysicalPath) : pluginId;
-    const idToUse = pluginId || dirName;
 
     if (action === 'enable' || action === true) {
       addEntryToJsonConfig(configPath, pluginPhysicalPath, {}, wsRoot);
-      removeExcludeFromJsonConfig(configPath, idToUse);
-      removeExcludeFromJsonConfig(configPath, dirName);
+      removeExcludeFromJsonConfig(configPath, idToUse, pluginPhysicalPath);
+      removeExcludeFromJsonConfig(configPath, dirName, pluginPhysicalPath);
     } else if (action === 'disable' || action === false) {
       removeEntryFromJsonConfig(configPath, pluginPhysicalPath);
-      addExcludeToJsonConfig(configPath, idToUse);
+      addExcludeToJsonConfig(configPath, dirName, pluginPhysicalPath);
     } else if (action === 'reset' || action === 'default') {
       removeEntryFromJsonConfig(configPath, pluginPhysicalPath);
-      removeExcludeFromJsonConfig(configPath, idToUse);
-      removeExcludeFromJsonConfig(configPath, dirName);
+      removeExcludeFromJsonConfig(configPath, idToUse, pluginPhysicalPath);
+      removeExcludeFromJsonConfig(configPath, dirName, pluginPhysicalPath);
     }
   }
 }
@@ -173,11 +235,8 @@ function isProtectedResource(physicalPath) {
   ) {
     return true;
   }
-  let builtinSkillsPath = '';
-  try {
-    builtinSkillsPath = path.join(getBuiltinPath(), 'skills').toLowerCase();
-  } catch (_) {}
-  if (lowerPath.includes('builtin') || (builtinSkillsPath && lowerPath.startsWith(builtinSkillsPath))) {
+  const builtinDirs = getBuiltinPaths();
+  if (lowerPath.includes('builtin') || builtinDirs.some(bp => isSameOrSubpathOf(physicalPath, bp))) {
     return true;
   }
   return false;
@@ -187,27 +246,27 @@ function isProtectedResource(physicalPath) {
 async function toggleSkillGlobal(skillName, enable, lang, altName = null, physicalPath = null) {
   const lowerName = (skillName || '').toLowerCase();
   const lowerPath = (physicalPath || '').toLowerCase();
-  let builtinSkillsPath = '';
-  try {
-    builtinSkillsPath = path.join(getBuiltinPath(), 'skills').toLowerCase();
-  } catch (_) {}
+  const builtinDirs = getBuiltinPaths();
 
   if (
     lowerName.startsWith('builtin-') ||
     lowerName.includes('builtin') ||
     lowerPath.includes('builtin') ||
-    (builtinSkillsPath && lowerPath.startsWith(builtinSkillsPath)) ||
+    (physicalPath && builtinDirs.some(bp => isSameOrSubpathOf(physicalPath, bp))) ||
     isProtectedResource(physicalPath)
   ) {
     throw new Error(getTranslation('cannotModifyBuiltin', lang));
   }
   const globalSkillsJson = getGlobalSkillsJsonPath();
+  const dirName = physicalPath ? path.basename(physicalPath) : skillName;
   if (enable) {
-    removeExcludeFromJsonConfig(globalSkillsJson, skillName, physicalPath);
+    removeExcludeFromJsonConfig(globalSkillsJson, dirName, physicalPath);
+    if (skillName && skillName !== dirName) removeExcludeFromJsonConfig(globalSkillsJson, skillName, physicalPath);
     if (altName) removeExcludeFromJsonConfig(globalSkillsJson, altName, physicalPath);
   } else {
-    addExcludeToJsonConfig(globalSkillsJson, skillName, physicalPath);
+    addExcludeToJsonConfig(globalSkillsJson, dirName, physicalPath);
   }
+  cleanupOrphanedExcludesInJsonConfig(globalSkillsJson);
 }
 
 // Toggle skill for a project (or multiple project folders): 'enable' (add to entries), 'disable' (add to exclude), 'reset' (clear override)
@@ -285,12 +344,14 @@ async function disconnectFolder(sourceFile, configuredPath, lang) {
 
 // Backward-compatible generic toggle action (invokes native methods without file moving)
 async function toggleItem(activePath, storagePath, itemId, enable, lang, category, physicalPath = null) {
+  if (category === 'plugin') {
+    await togglePluginGlobal(itemId, enable, lang, physicalPath);
+    return;
+  }
   if (itemId && (itemId.startsWith('builtin-') || itemId.includes('builtin'))) {
     throw new Error(getTranslation('cannotModifyBuiltin', lang));
   }
-  if (category === 'plugin') {
-    await togglePluginGlobal(itemId, enable, lang, physicalPath);
-  } else if (category === 'skill') {
+  if (category === 'skill') {
     await toggleSkillGlobal(itemId, enable, lang, null, physicalPath);
   }
 }
@@ -482,6 +543,9 @@ async function createItem(data, lang) {
   if (!targetDir) {
     throw new Error(getTranslation('invalidPaths', lang));
   }
+  if (isProtectedResource(targetDir)) {
+    throw new Error(getTranslation('cannotModifyBuiltin', lang));
+  }
 
   if (category === 'workflow') {
     const workflowFile = path.join(targetDir, `${name}.md`);
@@ -670,7 +734,13 @@ async function deleteItem(category, itemId, displayName, physicalPath, lang, act
     }
 
     if (choice === optDeleteAll || choice === optMoveSkills) {
+      const dirName = path.basename(physicalPath);
       fs.rmSync(physicalPath, { recursive: true, force: true });
+      try {
+        removeAntigravityPluginFromConfig(dirName);
+        if (itemId && itemId !== dirName) removeAntigravityPluginFromConfig(itemId);
+        removeExcludeFromJsonConfig(getGlobalPluginsJsonPath(), dirName, physicalPath);
+      } catch (_) {}
       vscode.window.showInformationMessage(
         lang === 'ru' ? `Плагин "${displayName || itemId}" успешно удален.` : `Plugin "${displayName || itemId}" deleted successfully.`
       );
@@ -689,10 +759,16 @@ async function deleteItem(category, itemId, displayName, physicalPath, lang, act
     );
 
     if (choice === (lang === 'ru' ? 'Да' : 'Yes')) {
+      const dirName = path.basename(physicalPath);
       if (fs.statSync(physicalPath).isDirectory()) {
         fs.rmSync(physicalPath, { recursive: true, force: true });
       } else {
         fs.unlinkSync(physicalPath);
+      }
+      if (category === 'skill') {
+        try {
+          removeExcludeFromJsonConfig(getGlobalSkillsJsonPath(), dirName, physicalPath);
+        } catch (_) {}
       }
       vscode.window.showInformationMessage(
         lang === 'ru' ? 'Ресурс успешно удален.' : 'Resource deleted successfully.'
@@ -913,6 +989,9 @@ async function resolveConflict(data, lang) {
 
 // Safely updates plugin.json metadata fields (displayName, version, author, repository, description)
 async function savePluginMetadata(physicalPath, metadata = {}, lang = 'en') {
+  if (isProtectedResource(physicalPath)) {
+    throw new Error(getTranslation('cannotModifyBuiltin', lang));
+  }
   if (!physicalPath || !fs.existsSync(physicalPath)) {
     throw new Error(lang === 'ru' ? 'Папка плагина не найдена.' : 'Plugin folder not found.');
   }
@@ -943,6 +1022,26 @@ async function savePluginMetadata(physicalPath, metadata = {}, lang = 'en') {
   return data;
 }
 
+// Surgical update of SKILL.md frontmatter marks (`disable-model-invocation`, `user-invocable`) via Shared Artifact Core
+async function updateSkillFileMarks(physicalPath, patch = {}, lang = 'en') {
+  if (isProtectedResource(physicalPath)) {
+    throw new Error(getTranslation('cannotModifyBuiltin', lang));
+  }
+  if (!physicalPath || !fs.existsSync(physicalPath)) {
+    throw new Error(lang === 'ru' ? 'Путь к навыку не найден.' : 'Skill path not found.');
+  }
+  let skillMdPath = physicalPath;
+  try {
+    if (fs.statSync(physicalPath).isDirectory()) {
+      skillMdPath = getSkillMdPath(physicalPath);
+    }
+  } catch (_) {}
+  if (!skillMdPath || !fs.existsSync(skillMdPath)) {
+    throw new Error(lang === 'ru' ? 'Файл SKILL.md не найден.' : 'SKILL.md file not found.');
+  }
+  return sharedArtifactCore.writeSkillMarks(skillMdPath, patch, { relaxNameValidation: true });
+}
+
 module.exports = {
   toggleItem,
   togglePluginGlobal,
@@ -963,7 +1062,8 @@ module.exports = {
   isProtectedResource,
   resolveConflict,
   migrateStorage,
-  savePluginMetadata
+  savePluginMetadata,
+  updateSkillFileMarks
 };
 
 

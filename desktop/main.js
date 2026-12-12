@@ -34,7 +34,9 @@ function resolveService(name) {
 }
 
 const fsUtils = resolveService('fsUtils');
+const dshAdapter = resolveService('dshAdapter');
 const scanners = resolveService('scanners');
+const engineOracle = resolveService('engineOracle');
 const actions = resolveService('actions');
 const updater = resolveService('updater');
 const vscodeShim = resolveService('vscodeShim');
@@ -57,6 +59,10 @@ let mainWindow = null;
 let tray = null;
 let isQuitting = false;
 let activeLanguage = loadActiveLanguage();
+let activeEnvTarget = loadActiveEnvTarget();
+if (typeof fsUtils.setRuntimeTarget === 'function') {
+  fsUtils.setRuntimeTarget(activeEnvTarget);
+}
 
 let appVersion = '1.2.22';
 try {
@@ -270,14 +276,57 @@ function saveActiveLanguage(lang) {
   } catch (e) {}
 }
 
+function loadActiveEnvTarget() {
+  try {
+    if (fs.existsSync(CONFIG_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+      if (parsed && (parsed.envTarget === 'desktop' || parsed.envTarget === 'ide' || parsed.envTarget === 'dsh')) {
+        return parsed.envTarget;
+      }
+    }
+  } catch (_) {}
+  return 'desktop';
+}
+
+function saveActiveEnvTarget(target) {
+  try {
+    const dir = path.dirname(CONFIG_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    let existing = {};
+    if (fs.existsSync(CONFIG_FILE)) {
+      try { existing = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch (_) {}
+    }
+    existing.envTarget = target;
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify(existing, null, 2), 'utf8');
+  } catch (_) {}
+}
+
 /**
  * Collect all data across global and workspace scopes
  */
-function collectAllData(roots = workspaceRoots) {
+function collectAllData(roots = workspaceRoots, targetOverride = null) {
+  const target = targetOverride || activeEnvTarget || 'desktop';
+  if (typeof fsUtils.setRuntimeTarget === 'function') {
+    fsUtils.setRuntimeTarget(target);
+  }
+  const storagePath = fsUtils.getDefaultStoragePath();
+  const antigravityProjectsData = projectsService.getAntigravityProjects();
+
+  if (target === 'dsh') {
+    return dshAdapter.collectDshData(roots, {
+      isDesktopHost: true,
+      runtimeTarget: 'dsh',
+      antigravityProjects: antigravityProjectsData.projects,
+      customFolders: antigravityProjectsData.customFolders || [],
+      activeProjectId: currentProjectId,
+      storagePath,
+      updatesState: null
+    });
+  }
+
   const activePluginsPath = fsUtils.getActivePluginsPath();
   const activeSkillsPath = fsUtils.getActiveSkillsPath();
   const activeWorkflowsPath = fsUtils.getActiveWorkflowsPath();
-  const storagePath = fsUtils.getDefaultStoragePath();
 
   const workspaceFolders = (roots || []).map((r) => {
     let fsPath = typeof r === 'string' ? r : (r.fsPath || (r.uri ? r.uri.fsPath : ''));
@@ -292,10 +341,14 @@ function collectAllData(roots = workspaceRoots) {
 
   // 1. Plugins
   const globalPlugins = scanners.scanPlugins(activePluginsPath, validRoots);
-  const seenPluginPaths = new Set(globalPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase()));
+  const builtinPlugins = scanners.scanBuiltinPlugins(validRoots, target);
+  const seenPluginPaths = new Set([
+    ...globalPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase()),
+    ...builtinPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase())
+  ]);
   const localPlugins = scanners.scanLocalPlugins(validRoots, seenPluginPaths);
   localPlugins.sort((a, b) => (a.displayName || a.name).localeCompare(b.displayName || b.name));
-  const plugins = [...globalPlugins, ...localPlugins];
+  const plugins = [...globalPlugins, ...localPlugins, ...builtinPlugins];
 
   // 2. Skills
   const builtinSkills = scanners.scanBuiltinSkills();
@@ -350,14 +403,27 @@ function collectAllData(roots = workspaceRoots) {
   const mcpServers = scanners.scanAllMcpServers(validRoots, plugins);
   const hooks = scanners.scanAllHooks(validRoots, plugins);
 
+  try {
+    engineOracle.applyEngineOracleToData({ plugins, skills, rules, mcpServers }, target);
+  } catch (e) {
+    fsUtils.logDebug(`applyEngineOracleToData ${target} error: ${e.message}`);
+  }
+
   // 5. Statistics & connected library folders
   const stats = scanners.getContextStats(plugins, skills, workflows, rules, mcpServers, hooks);
   const connectedFolders = scanners.getConnectedFolders(validRoots);
 
-  const antigravityProjectsData = projectsService.getAntigravityProjects();
+  let liveContext = { available: false };
+  try {
+    liveContext = scanners.scanIdeLiveContext(false, validRoots, { plugins, skills, rules, mcpServers });
+  } catch (e) {
+    fsUtils.logDebug(`scanIdeLiveContext ${target} error: ${e.message}`);
+  }
 
   return {
     command: 'init',
+    isDesktopHost: true,
+    runtimeTarget: target,
     plugins,
     skills,
     workflows,
@@ -371,7 +437,7 @@ function collectAllData(roots = workspaceRoots) {
     antigravityProjects: antigravityProjectsData.projects,
     customFolders: antigravityProjectsData.customFolders || [],
     activeProjectId: currentProjectId,
-    liveContext: { available: false },
+    liveContext,
     storagePath,
     updatesState: null
   };
@@ -806,6 +872,10 @@ if (isSmokeTest) {
       createMainWindow();
       createTray();
 
+      setTimeout(() => {
+        scheduleDesktopOracleRefresh(false, 200);
+      }, 900);
+
       setTimeout(async () => {
         await checkForDesktopAppUpdates(false);
       }, 3500);
@@ -825,12 +895,57 @@ app.on('window-all-closed', () => {
   }
 });
 
+let desktopOracleTimer = null;
+
+function scheduleDesktopOracleRefresh(force = false, delayMs = 600) {
+  if (isSmokeTest) return;
+  if (desktopOracleTimer) {
+    clearTimeout(desktopOracleTimer);
+    desktopOracleTimer = null;
+  }
+  if (force) {
+    engineOracle.invalidateEngineOracleCache();
+  }
+  desktopOracleTimer = setTimeout(async () => {
+    desktopOracleTimer = null;
+    try {
+      const gPlugins = scanners.scanPlugins(fsUtils.getActivePluginsPath(), workspaceRoots);
+      const bPlugins = scanners.scanBuiltinPlugins(workspaceRoots, 'desktop');
+      const seen = new Set([
+        ...gPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase()),
+        ...bPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase())
+      ]);
+      const lPlugins = scanners.scanLocalPlugins(workspaceRoots, seen);
+      const res = await engineOracle.refreshEngineOracleAsync([...gPlugins, ...lPlugins, ...bPlugins], { force });
+      if (res && res.updated && mainWindow && !mainWindow.isDestroyed()) {
+        const freshData = collectAllData(workspaceRoots);
+        mainWindow.webContents.send('from-backend', freshData);
+      }
+    } catch (e) {
+      fsUtils.logDebug(`scheduleDesktopOracleRefresh error: ${e.message}`);
+    }
+  }, delayMs);
+}
+
 /**
  * IPC Message Router (Listening on 'to-backend', responding on 'from-backend')
  */
 ipcMain.on('to-backend', async (event, message) => {
   if (!message || typeof message !== 'object') return;
   const cmd = message.command;
+
+  const mutatingCommands = new Set([
+    'toggle', 'togglePluginGlobal', 'togglePluginProject',
+    'toggleSkillGlobal', 'toggleSkillProject', 'toggleHook', 'toggleMcpServer',
+    'createItem', 'deleteItem', 'deleteHook', 'deleteMcpServer',
+    'executeMove', 'moveItem', 'connectFolder', 'disconnectFolder',
+    'replaceConnectedFolder', 'savePluginMetadata', 'editPluginMetadata',
+    'updatePlugin', 'softApplyIde', 'switchAntigravityProject'
+  ]);
+  if (mutatingCommands.has(cmd)) {
+    engineOracle.invalidateEngineOracleCache();
+    scheduleDesktopOracleRefresh(true, 750);
+  }
 
   try {
     switch (cmd) {
@@ -844,10 +959,58 @@ ipcMain.on('to-backend', async (event, message) => {
       case 'refresh': {
         const data = collectAllData(workspaceRoots);
         event.sender.send('from-backend', data);
+        scheduleDesktopOracleRefresh(cmd === 'refresh', cmd === 'refresh' ? 100 : 500);
         break;
       }
 
       case 'refreshAntigravityProjects': {
+        const data = collectAllData(workspaceRoots);
+        event.sender.send('from-backend', data);
+        break;
+      }
+
+      case 'switchEnvironmentTarget': {
+        const nextTarget = message.target;
+        if (nextTarget === 'desktop' || nextTarget === 'ide' || nextTarget === 'dsh') {
+          activeEnvTarget = nextTarget;
+          saveActiveEnvTarget(activeEnvTarget);
+          fsUtils.setRuntimeTarget(activeEnvTarget);
+        }
+        const data = collectAllData(workspaceRoots);
+        event.sender.send('from-backend', data);
+        break;
+      }
+
+      case 'updateSkillMarks': {
+        await actions.updateSkillFileMarks(message.physicalPath, message.patch || {}, activeLanguage);
+        if (activeEnvTarget !== 'dsh') {
+          await fsUtils.triggerIdeScannerFlush(workspaceRoots);
+        }
+        const data = collectAllData(workspaceRoots);
+        event.sender.send('from-backend', data);
+        break;
+      }
+
+      case 'setDshMcpMode': {
+        const root = message.workspaceRoot || (workspaceRoots.length > 0 ? workspaceRoots[0] : null);
+        dshAdapter.writeDshMcpMode({
+          scope: message.scope,
+          wsRoot: root,
+          setId: message.setId,
+          mode: message.mode,
+          writeToFile: !!message.writeToFile,
+          physicalPath: message.physicalPath,
+          mcpConfigFile: message.mcpConfigFile
+        });
+        const data = collectAllData(workspaceRoots);
+        event.sender.send('from-backend', data);
+        break;
+      }
+
+      case 'setDshSourceNewStatus': {
+        if (message.folderPath) {
+          dshAdapter.setDshSourceNewStatus(message.folderPath, message.enableNew);
+        }
         const data = collectAllData(workspaceRoots);
         event.sender.send('from-backend', data);
         break;
@@ -952,22 +1115,26 @@ ipcMain.on('to-backend', async (event, message) => {
       }
 
       case 'togglePluginGlobal': {
-        await actions.toggleItem(
-          null,
-          null,
-          message.id,
-          message.enable,
-          activeLanguage,
-          'plugin',
-          message.physicalPath
-        );
+        if (activeEnvTarget === 'dsh') {
+          dshAdapter.writeDshGlobalSwitch('set', message.id, message.enable);
+        } else {
+          await actions.toggleItem(
+            null,
+            null,
+            message.id,
+            message.enable,
+            activeLanguage,
+            'plugin',
+            message.physicalPath
+          );
+          await fsUtils.triggerIdeScannerFlush(workspaceRoots);
+        }
         event.sender.send('from-backend', {
           command: 'syncStatus',
           state: 'synced',
           etaMs: 0,
           skillsCount: 0
         });
-        await fsUtils.triggerIdeScannerFlush(workspaceRoots);
         const data = collectAllData(workspaceRoots);
         event.sender.send('from-backend', data);
         break;
@@ -985,14 +1152,25 @@ ipcMain.on('to-backend', async (event, message) => {
         }
 
         if (targetRoots.length > 0) {
-          await actions.togglePluginProject(
-            targetRoots,
-            message.pluginPath || message.physicalPath,
-            message.id || message.pluginId,
-            message.action !== undefined ? message.action : message.enable,
-            activeLanguage
-          );
-          await fsUtils.triggerIdeScannerFlush(workspaceRoots);
+          if (activeEnvTarget === 'dsh') {
+            for (const root of targetRoots) {
+              dshAdapter.writeDshProjectSwitch(
+                root,
+                'set',
+                message.id || message.pluginId,
+                message.action !== undefined ? message.action : (message.enable ? 'enable' : 'disable')
+              );
+            }
+          } else {
+            await actions.togglePluginProject(
+              targetRoots,
+              message.pluginPath || message.physicalPath,
+              message.id || message.pluginId,
+              message.action !== undefined ? message.action : message.enable,
+              activeLanguage
+            );
+            await fsUtils.triggerIdeScannerFlush(workspaceRoots);
+          }
         }
         const data = collectAllData(workspaceRoots);
         event.sender.send('from-backend', data);
@@ -1000,14 +1178,18 @@ ipcMain.on('to-backend', async (event, message) => {
       }
 
       case 'toggleSkillGlobal': {
-        await actions.toggleSkillGlobal(
-          message.id,
-          message.enable,
-          activeLanguage,
-          message.altName,
-          message.physicalPath
-        );
-        await fsUtils.triggerIdeScannerFlush(workspaceRoots);
+        if (activeEnvTarget === 'dsh') {
+          dshAdapter.writeDshGlobalSwitch('skill', message.altName || message.id, message.enable);
+        } else {
+          await actions.toggleSkillGlobal(
+            message.id,
+            message.enable,
+            activeLanguage,
+            message.altName,
+            message.physicalPath
+          );
+          await fsUtils.triggerIdeScannerFlush(workspaceRoots);
+        }
         const data = collectAllData(workspaceRoots);
         event.sender.send('from-backend', data);
         break;
@@ -1024,14 +1206,25 @@ ipcMain.on('to-backend', async (event, message) => {
         }
 
         if (targetRoots.length > 0) {
-          await actions.toggleSkillProject(
-            targetRoots,
-            message.physicalPath || message.skillPath,
-            message.id || message.skillName,
-            message.action !== undefined ? message.action : message.enable,
-            activeLanguage
-          );
-          await fsUtils.triggerIdeScannerFlush(workspaceRoots);
+          if (activeEnvTarget === 'dsh') {
+            for (const root of targetRoots) {
+              dshAdapter.writeDshProjectSwitch(
+                root,
+                'skill',
+                message.id || message.skillName,
+                message.action !== undefined ? message.action : (message.enable ? 'enable' : 'disable')
+              );
+            }
+          } else {
+            await actions.toggleSkillProject(
+              targetRoots,
+              message.physicalPath || message.skillPath,
+              message.id || message.skillName,
+              message.action !== undefined ? message.action : message.enable,
+              activeLanguage
+            );
+            await fsUtils.triggerIdeScannerFlush(workspaceRoots);
+          }
         }
         const data = collectAllData(workspaceRoots);
         event.sender.send('from-backend', data);
@@ -1135,28 +1328,32 @@ ipcMain.on('to-backend', async (event, message) => {
         }
 
         if (folderPath && fs.existsSync(folderPath)) {
-          let targetRoots = [];
-          if (isWorkspace) {
-            if (message.targetMode === 'all') {
-              targetRoots = workspaceRoots;
-            } else if (message.workspaceRoot) {
-              targetRoots = [message.workspaceRoot];
+          if (activeEnvTarget === 'dsh') {
+            dshAdapter.addDshSourceFolder(folderPath, configType);
+          } else {
+            let targetRoots = [];
+            if (isWorkspace) {
+              if (message.targetMode === 'all') {
+                targetRoots = workspaceRoots;
+              } else if (message.workspaceRoot) {
+                targetRoots = [message.workspaceRoot];
+              } else {
+                targetRoots = workspaceRoots.length > 0 ? [workspaceRoots[0]] : [];
+              }
+              for (const root of targetRoots) {
+                const targetConfig = configType === 'skills'
+                  ? fsUtils.getWorkspaceSkillConfigPath(root)
+                  : fsUtils.getWorkspacePluginConfigPath(root);
+                fsUtils.addEntryToJsonConfig(targetConfig, folderPath);
+              }
             } else {
-              targetRoots = workspaceRoots.length > 0 ? [workspaceRoots[0]] : [];
-            }
-            for (const root of targetRoots) {
               const targetConfig = configType === 'skills'
-                ? fsUtils.getWorkspaceSkillConfigPath(root)
-                : fsUtils.getWorkspacePluginConfigPath(root);
+                ? fsUtils.getGlobalSkillsJsonPath()
+                : fsUtils.getGlobalPluginsJsonPath();
               fsUtils.addEntryToJsonConfig(targetConfig, folderPath);
             }
-          } else {
-            const targetConfig = configType === 'skills'
-              ? fsUtils.getGlobalSkillsJsonPath()
-              : fsUtils.getGlobalPluginsJsonPath();
-            fsUtils.addEntryToJsonConfig(targetConfig, folderPath);
+            await fsUtils.triggerIdeScannerFlush(workspaceRoots);
           }
-          await fsUtils.triggerIdeScannerFlush(workspaceRoots);
         }
         const data = collectAllData(workspaceRoots);
         event.sender.send('from-backend', data);
@@ -1165,22 +1362,28 @@ ipcMain.on('to-backend', async (event, message) => {
 
       case 'disconnectFolder': {
         const configuredPath = message.configuredPath || message.folderPath || message.path || '';
-        let sourceFile = message.sourceFile;
-        if (!sourceFile) {
-          const isPlugins = message.type === 'plugins' || message.type === 'plugin';
-          if (message.workspaceRoot) {
-            sourceFile = isPlugins
-              ? fsUtils.getWorkspacePluginConfigPath(message.workspaceRoot)
-              : fsUtils.getWorkspaceSkillConfigPath(message.workspaceRoot);
-          } else {
-            sourceFile = isPlugins
-              ? fsUtils.getGlobalPluginsJsonPath()
-              : fsUtils.getGlobalSkillsJsonPath();
+        if (activeEnvTarget === 'dsh') {
+          if (configuredPath) {
+            dshAdapter.removeDshSourceFolder(configuredPath);
           }
-        }
-        if (sourceFile && configuredPath) {
-          fsUtils.removeEntryFromJsonConfig(sourceFile, configuredPath);
-          await fsUtils.triggerIdeScannerFlush(workspaceRoots);
+        } else {
+          let sourceFile = message.sourceFile;
+          if (!sourceFile) {
+            const isPlugins = message.type === 'plugins' || message.type === 'plugin';
+            if (message.workspaceRoot) {
+              sourceFile = isPlugins
+                ? fsUtils.getWorkspacePluginConfigPath(message.workspaceRoot)
+                : fsUtils.getWorkspaceSkillConfigPath(message.workspaceRoot);
+            } else {
+              sourceFile = isPlugins
+                ? fsUtils.getGlobalPluginsJsonPath()
+                : fsUtils.getGlobalSkillsJsonPath();
+            }
+          }
+          if (sourceFile && configuredPath) {
+            fsUtils.removeEntryFromJsonConfig(sourceFile, configuredPath);
+            await fsUtils.triggerIdeScannerFlush(workspaceRoots);
+          }
         }
         const data = collectAllData(workspaceRoots);
         event.sender.send('from-backend', data);
@@ -1218,8 +1421,12 @@ ipcMain.on('to-backend', async (event, message) => {
           });
           if (!res.canceled && res.filePaths && res.filePaths[0]) {
             const newFolder = res.filePaths[0];
-            fsUtils.replaceEntryInJsonConfig(sourceFile, oldPath, newFolder, workspaceRoot);
-            await fsUtils.triggerIdeScannerFlush(workspaceRoots);
+            if (activeEnvTarget === 'dsh') {
+              dshAdapter.replaceDshSourceFolder(oldPath, newFolder);
+            } else {
+              fsUtils.replaceEntryInJsonConfig(sourceFile, oldPath, newFolder, workspaceRoot);
+              await fsUtils.triggerIdeScannerFlush(workspaceRoots);
+            }
           }
         }
         const data = collectAllData(workspaceRoots);
@@ -1417,6 +1624,8 @@ ipcMain.on('to-backend', async (event, message) => {
 
       case 'softApplyIde': {
         fsUtils.ensureDefaultPluginsFolderInGlobalConfig();
+        fsUtils.cleanupOrphanedExcludesInJsonConfig(fsUtils.getGlobalPluginsJsonPath());
+        fsUtils.cleanupOrphanedExcludesInJsonConfig(fsUtils.getGlobalSkillsJsonPath());
         fsUtils.touchAntigravityConfigs(workspaceRoots);
         event.sender.send('from-backend', { command: 'syncStatus', state: 'synced', etaMs: 0, skillsCount: 0 });
         const data = collectAllData(workspaceRoots);
@@ -1425,7 +1634,25 @@ ipcMain.on('to-backend', async (event, message) => {
       }
 
       case 'getIdeLiveContext': {
-        event.sender.send('from-backend', { command: 'liveContextData', data: { available: false } });
+        const liveCtx = scanners.scanIdeLiveContext(true, workspaceRoots);
+        event.sender.send('from-backend', { command: 'liveContextData', data: liveCtx });
+        if (!isSmokeTest) {
+          const gPlugins = scanners.scanPlugins(fsUtils.getActivePluginsPath(), workspaceRoots);
+          const bPlugins = scanners.scanBuiltinPlugins(workspaceRoots, 'desktop');
+          const seen = new Set([
+            ...gPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase()),
+            ...bPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase())
+          ]);
+          const lPlugins = scanners.scanLocalPlugins(workspaceRoots, seen);
+          engineOracle.refreshEngineOracleAsync([...gPlugins, ...lPlugins, ...bPlugins], { force: true }).then((res) => {
+            if (res && mainWindow && !mainWindow.isDestroyed()) {
+              const refreshedData = collectAllData(workspaceRoots);
+              mainWindow.webContents.send('from-backend', refreshedData);
+              const refreshedCtx = scanners.scanIdeLiveContext(true, workspaceRoots, refreshedData);
+              mainWindow.webContents.send('from-backend', { command: 'liveContextData', data: refreshedCtx });
+            }
+          }).catch(() => {});
+        }
         break;
       }
 
@@ -1434,7 +1661,7 @@ ipcMain.on('to-backend', async (event, message) => {
         try {
           // Check plugin updates and desktop app updates concurrently
           const [updates] = await Promise.all([
-            updater.checkAllUpdates(data.plugins, activeLanguage),
+            updater.checkAllUpdates((data.plugins || []).filter((p) => !p.isBuiltin), activeLanguage),
             checkForDesktopAppUpdates(false)
           ]);
           event.sender.send('from-backend', {
@@ -1559,7 +1786,9 @@ ipcMain.on('to-backend', async (event, message) => {
       case 'openActive':
       case 'openActiveFolder':
       case 'openActivePluginsFolder': {
-        const p = fsUtils.getActivePluginsPath();
+        const p = activeEnvTarget === 'dsh'
+          ? dshAdapter.resolveDshStatePaths().stateDir
+          : fsUtils.getActivePluginsPath();
         if (!fs.existsSync(p)) fs.mkdirSync(p, { recursive: true });
         await openPathInExplorer(p);
         break;
@@ -1567,7 +1796,9 @@ ipcMain.on('to-backend', async (event, message) => {
 
       case 'openActiveSkills':
       case 'openActiveSkillsFolder': {
-        const p = fsUtils.getActiveSkillsPath();
+        const p = activeEnvTarget === 'dsh'
+          ? dshAdapter.resolveDshStatePaths().stateDir
+          : fsUtils.getActiveSkillsPath();
         if (!fs.existsSync(p)) fs.mkdirSync(p, { recursive: true });
         await openPathInExplorer(p);
         break;
@@ -1582,13 +1813,20 @@ ipcMain.on('to-backend', async (event, message) => {
 
       case 'openConfigJson':
       case 'openConfigFile': {
-        await openFileInDefaultApp(fsUtils.getAntigravityConfigPath());
+        const cfgFile = activeEnvTarget === 'dsh'
+          ? dshAdapter.resolveDshStatePaths().globalFile
+          : fsUtils.getAntigravityConfigPath();
+        await openFileInDefaultApp(cfgFile);
         break;
       }
 
       case 'openPluginsJson':
       case 'openPluginsConfigFile': {
         const root = message.workspaceRoot;
+        if (activeEnvTarget === 'dsh') {
+          await openFileInDefaultApp(root ? dshAdapter.getProjectManifestPath(root) : dshAdapter.resolveDshStatePaths().sourcesFile);
+          break;
+        }
         if (root) {
           await openFileInDefaultApp(fsUtils.getWorkspacePluginConfigPath(root));
         } else {
@@ -1600,6 +1838,10 @@ ipcMain.on('to-backend', async (event, message) => {
       case 'openSkillsJson':
       case 'openSkillsConfigFile': {
         const root = message.workspaceRoot;
+        if (activeEnvTarget === 'dsh') {
+          await openFileInDefaultApp(root ? dshAdapter.getProjectManifestPath(root) : dshAdapter.resolveDshStatePaths().sourcesFile);
+          break;
+        }
         if (root) {
           await openFileInDefaultApp(fsUtils.getWorkspaceSkillConfigPath(root));
         } else {
@@ -1611,6 +1853,10 @@ ipcMain.on('to-backend', async (event, message) => {
       case 'openProjectConfigFile': {
         const root = message.workspaceRoot || workspaceRoots[0];
         if (root) {
+          if (activeEnvTarget === 'dsh') {
+            await openFileInDefaultApp(dshAdapter.getProjectManifestPath(root));
+            break;
+          }
           const cfg = message.type === 'skills'
             ? fsUtils.getWorkspaceSkillConfigPath(root)
             : fsUtils.getWorkspacePluginConfigPath(root);

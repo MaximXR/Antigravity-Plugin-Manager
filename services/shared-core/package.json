@@ -1,0 +1,11 @@
+{
+  "name": "@local/ai-artifact-core",
+  "version": "1.0.0",
+  "description": "Shared zero-dependency artifact & 3-tier switch resolution core for Antigravity Plugin Manager and DSH project-sets.",
+  "private": true,
+  "type": "commonjs",
+  "main": "./index.cjs",
+  "exports": {
+    ".": "./index.cjs"
+  }
+}

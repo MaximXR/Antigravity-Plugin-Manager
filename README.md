@@ -1,5 +1,5 @@
-# Antigravity Plugin Manager
-### AI Skill & Plugin Manager for IDE & Desktop
+# Antigravity Skill & Plugin Manager
+### Complete AI Skill, Plugin & MCP Control Panel for IDE & Desktop
 
 [Русский](#русский) | [English](#english)
 
@@ -11,11 +11,11 @@
 
 ## Русский
 
-**Antigravity Plugin Manager** (также известный как **AI Skill & Plugin Manager**) — графическая панель управления плагинами, навыками, правилами и MCP-серверами для **Antigravity IDE** и **Antigravity 2.0 (Desktop / CLI)**.
+**Antigravity Skill & Plugin Manager** (также известный как **AI Skill & Plugin Manager**) — графическая панель управления навыками, плагинами, правилами и MCP-серверами для **Antigravity IDE** и **Antigravity 2.0 (Desktop / CLI)**.
 
 Доступен в двух удобных форматах:
 1. **Встроенное расширение для Antigravity IDE:** панель управления прямо в Activity Bar редактора с тумблерами, мягким перезапуском сервера (Soft Apply) и счетчиком в статус-баре.
-2. **Автономное приложение AI Skill & Plugin Manager Desktop:** независимая настольная программа для пользователей обычного **Antigravity 2.0 (Desktop)** и консоли **Antigravity CLI (`agy`)**. Работает автономно без запущенного редактора, сворачивается в системный трей и позволяет переключать контекст между любыми проектами на лету.
+2. **Автономное приложение AI Skill & Plugin Manager Desktop:** независимая настольная программа для пользователей десктопного окружения **Antigravity 2.0 (Desktop)**, консоли **Antigravity CLI (`agy`)**, а также будущих универсальных сред Claude Code и Codex. Работает автономно без запущенного редактора, сворачивается в системный трей и позволяет переключать контекст между любыми проектами на лету.
 
 👉 **[Скачать расширение (.vsix) или Desktop-приложение (.zip)](https://github.com/MaximXR/Antigravity-Plugin-Manager/releases/latest#:~:text=Assets)** • Портативно и без установки • Бесплатно и с открытым исходным кодом
 
@@ -52,6 +52,21 @@
 * 👁️ **Инспектор контекста (Live Context):** считывает сессии Antigravity и показывает, какие именно инструкции фактически ушли в системный промпт в последнем сообщении.
 
 ![Каталог навыков и переопределения для проектов](resources/screenshot-skills.png)
+
+---
+
+### Больше, чем просто менеджер навыков (Beyond Basic Skill Management)
+
+В отличие от узких инструментов (служащих лишь базовыми генераторами файлов `SKILL.md`), **Antigravity Skill & Plugin Manager** предоставляет полноценный пульт управления всей средой кастомизации:
+
+| Возможность | Обычный редактор навыков | Antigravity Skill & Plugin Manager |
+| :--- | :---: | :---: |
+| **Управление активностью в 1 клик** | ❌ Нет (только ручная правка файлов) | ✅ Мгновенные тумблеры без изменения файлов Git |
+| **Охват компонентов** | 🔹 Только `SKILL.md` | ✅ Навыки, плагины, правила (`rules/`, `AGENTS.md`), MCP и хуки |
+| **Переопределения под проект (Overrides)** | ❌ Нет | ✅ Настройка профиля кастомизаций для каждого репозитория |
+| **Мягкий перезапуск сервера (Soft Apply)** | ❌ Нет (требуется перезапуск окна) | ✅ Перезапуск рантайма за 1–2 секунды без потери чата |
+| **Инспектор системного контекста (Live Context)**| ❌ Нет | ✅ Просмотр фактических инструкций последнего диалога |
+| **Автономный Desktop-клиент** | ❌ Только панель в окне IDE | ✅ Десктопное приложение с системным треем и сменой проектов |
 
 ---
 
@@ -112,11 +127,11 @@ Antigravity штатно поддерживает управление акти�
 
 ## English
 
-**Antigravity Plugin Manager** (also known as **AI Skill & Plugin Manager**) is a visual control panel for plugins, skills, rules, and MCP servers in **Antigravity IDE** and **Antigravity 2.0 (Desktop / CLI)**.
+**Antigravity Skill & Plugin Manager** (also known as **AI Skill & Plugin Manager**) is a visual control panel for AI skills, plugins, rules, and MCP servers in **Antigravity IDE** and **Antigravity 2.0 (Desktop / CLI)**.
 
 Available in two convenient form factors:
 1. **Built-in Antigravity IDE Extension:** full control panel in the IDE Activity Bar with 1-click toggles, background Soft Apply, and a live context status bar counter.
-2. **Standalone AI Skill & Plugin Manager Desktop:** independent Electron desktop app for users of standard **Antigravity 2.0 (Desktop)** and **Antigravity CLI (`agy`)**. Runs without VS Code, minimizes to the system tray, and enables seamless project switching on the fly.
+2. **Standalone AI Skill & Plugin Manager Desktop:** independent Electron desktop app for users of **Antigravity 2.0 (Desktop)**, **Antigravity CLI (`agy`)**, and designed as a cross-platform companion for upcoming Claude Code, Codex, and AI coding agents. Runs without VS Code, minimizes to the system tray, and enables seamless project switching on the fly.
 
 👉 **[Download Extension (.vsix) or Desktop App (.zip)](https://github.com/MaximXR/Antigravity-Plugin-Manager/releases/latest#:~:text=Assets)** • Portable & Zero-Install • Free & Open Source
 
@@ -153,6 +168,21 @@ Antigravity does not provide a built-in UI for managing customizations. In pract
 * 👁️ **Live Context Inspector:** Inspects active IDE conversation records to reveal the exact instructions delivered to the model in the latest message turn.
 
 ![Skills Catalog & Project Overrides](resources/screenshot-skills.png)
+
+---
+
+### Beyond Basic Skill Management
+
+Unlike narrow tools that serve solely as static `SKILL.md` template generators, **Antigravity Skill & Plugin Manager** provides an all-in-one control center for your entire AI customization workflow:
+
+| Feature | Basic Skill Generators | Antigravity Skill & Plugin Manager |
+| :--- | :---: | :---: |
+| **1-Click Activity Toggles** | ❌ Manual file editing only | ✅ Instant UI toggles without modifying Git history |
+| **Ecosystem Coverage** | 🔹 Only `SKILL.md` | ✅ Skills, plugins, workspace rules (`rules/`, `AGENTS.md`), MCP & hooks |
+| **Project-Level Overrides** | ❌ Global only | ✅ Granular on/off configuration per project repository |
+| **1–2 Second Soft Apply** | ❌ Requires full window reload | ✅ Zero-downtime language server reload with preserved chats |
+| **Live Context Inspector** | ❌ None (black box prompt) | ✅ Inspect actual prompt instructions sent in the latest turn |
+| **Standalone Desktop Mode** | ❌ Extension only | ✅ Independent Electron app with system tray & project switcher |
 
 ---
 

@@ -15,6 +15,9 @@ const {
   writePluginMetaField,
   safeMoveDir,
   getBuiltinPath,
+  setRuntimeTarget,
+  isSubpathOf,
+  cleanupOrphanedExcludesInJsonConfig,
   getAntigravityConfigPath,
   getGlobalPluginsJsonPath,
   getGlobalSkillsJsonPath,
@@ -39,6 +42,7 @@ const {
   scanConflicts,
   scanPlugins,
   scanLocalPlugins,
+  scanBuiltinPlugins,
   scanSkills,
   scanLocalSkills,
   scanBuiltinSkills,
@@ -52,6 +56,7 @@ const {
   getConnectedFolders,
   scanIdeLiveContext
 } = require('./services/scanners');
+const engineOracle = require('./services/engineOracle');
 const {
   toggleItem,
   togglePluginGlobal,
@@ -71,7 +76,8 @@ const {
   resolveConflict,
   migrateStorage,
   moveItem,
-  savePluginMetadata
+  savePluginMetadata,
+  updateSkillFileMarks
 } = require('./services/actions');
 const {
   parsePluginRepo,
@@ -79,6 +85,8 @@ const {
   checkAllUpdates,
   updatePlugin
 } = require('./services/updater');
+
+setRuntimeTarget('ide');
 
 let activePanel = undefined;
 let sidebarProvider = undefined;
@@ -103,10 +111,14 @@ function collectAllData(context) {
     : [];
 
   const globalPlugins = scanPlugins(activePluginsPath, workspaceRoots);
-  const seenPluginPaths = new Set(globalPlugins.map(p => path.normalize(p.physicalPath).toLowerCase()));
+  const builtinPlugins = scanBuiltinPlugins(workspaceRoots, 'ide');
+  const seenPluginPaths = new Set([
+    ...globalPlugins.map(p => path.normalize(p.physicalPath).toLowerCase()),
+    ...builtinPlugins.map(p => path.normalize(p.physicalPath).toLowerCase())
+  ]);
   const localPlugins = scanLocalPlugins(workspaceRoots, seenPluginPaths);
   localPlugins.sort((a, b) => a.displayName.localeCompare(b.displayName));
-  const plugins = [...globalPlugins, ...localPlugins];
+  const plugins = [...globalPlugins, ...localPlugins, ...builtinPlugins];
   
   const builtinSkills = scanBuiltinSkills();
   const globalSkills = scanSkills(activeSkillsPath, workspaceRoots);
@@ -158,6 +170,12 @@ function collectAllData(context) {
   const mcpServers = scanAllMcpServers(workspaceRoots, plugins);
   const hooks = scanAllHooks(workspaceRoots, plugins);
 
+  try {
+    engineOracle.applyEngineOracleToData({ plugins, skills, rules, mcpServers }, 'ide');
+  } catch (e) {
+    logDebug(`applyEngineOracleToData error: ${e.message}`);
+  }
+
   const stats = getContextStats(plugins, skills, workflows, rules, mcpServers, hooks);
   const connectedFolders = getConnectedFolders(workspaceRoots);
   const cachedUpdates = context && context.globalState 
@@ -165,7 +183,7 @@ function collectAllData(context) {
     : null;
   let liveContext = { available: false };
   try {
-    liveContext = scanIdeLiveContext();
+    liveContext = scanIdeLiveContext(false, workspaceRoots, { plugins, skills, rules, mcpServers });
   } catch (e) {
     logDebug(`scanIdeLiveContext error: ${e.message}`);
   }
@@ -443,6 +461,39 @@ async function triggerIdeScannerFlush() {
 
 let ideFlushTimer = null;
 let ideFlushSettledTimer = null;
+let engineOracleTimer = null;
+
+function scheduleEngineOracleVerification(context, statusBarItem, force = false, delayMs = 700) {
+  if (engineOracleTimer) {
+    clearTimeout(engineOracleTimer);
+    engineOracleTimer = null;
+  }
+  if (force) {
+    engineOracle.invalidateEngineOracleCache();
+  }
+  engineOracleTimer = setTimeout(async () => {
+    engineOracleTimer = null;
+    try {
+      const workspaceRoots = getWorkspaceRoots();
+      const gPlugins = scanPlugins(getActivePluginsPath(), workspaceRoots);
+      const bPlugins = scanBuiltinPlugins(workspaceRoots, 'ide');
+      const seen = new Set([
+        ...gPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase()),
+        ...bPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase())
+      ]);
+      const lPlugins = scanLocalPlugins(workspaceRoots, seen);
+      const res = await engineOracle.refreshEngineOracleAsync([...gPlugins, ...lPlugins, ...bPlugins], { force });
+      if (res && res.updated) {
+        const fresh = collectAllData(context);
+        if (sidebarProvider) sidebarProvider.sendInitialData(fresh);
+        sendPanelData(context, fresh);
+        updateStatusBarItem(statusBarItem, context, fresh);
+      }
+    } catch (e) {
+      logDebug(`scheduleEngineOracleVerification error: ${e.message}`);
+    }
+  }, delayMs);
+}
 
 function broadcastSyncStatus(state, etaMs = 0, skillsCount = 0) {
   const msg = {
@@ -516,7 +567,9 @@ async function immediateIdeScannerFlush() {
 
 function setupWebviewMessagingShared(webview, context, statusBarItem, onUpdate) {
   const notifyAndUpdate = async (isImmediate = false, etaMs = 0, skillsCount = 0) => {
+    engineOracle.invalidateEngineOracleCache();
     onUpdate();
+    scheduleEngineOracleVerification(context, statusBarItem, isImmediate, isImmediate ? 150 : 800);
     if (isImmediate) {
       await immediateIdeScannerFlush();
     } else {
@@ -552,7 +605,7 @@ function setupWebviewMessagingShared(webview, context, statusBarItem, onUpdate) 
 
       if (connectedWsName) {
         const activeSkillsPath = getActiveSkillsPath();
-        const isDefaultGlobal = physicalPath && path.normalize(physicalPath).toLowerCase().startsWith(path.normalize(activeSkillsPath).toLowerCase());
+        const isDefaultGlobal = !!(physicalPath && isSubpathOf(physicalPath, activeSkillsPath));
 
         let warnMsg = '';
         if (isDefaultGlobal) {
@@ -589,7 +642,7 @@ function setupWebviewMessagingShared(webview, context, statusBarItem, onUpdate) 
 
       if (connectedWsName) {
         const activePluginsPath = getActivePluginsPath();
-        const isDefaultGlobal = physicalPath && path.normalize(physicalPath).toLowerCase().startsWith(path.normalize(activePluginsPath).toLowerCase());
+        const isDefaultGlobal = !!(physicalPath && isSubpathOf(physicalPath, activePluginsPath));
 
         let warnMsg = '';
         if (isDefaultGlobal) {
@@ -647,6 +700,7 @@ function setupWebviewMessagingShared(webview, context, statusBarItem, onUpdate) 
 
       case 'ready':
         onUpdate();
+        scheduleEngineOracleVerification(context, statusBarItem, false, 400);
         break;
 
       case 'refresh':
@@ -664,6 +718,8 @@ function setupWebviewMessagingShared(webview, context, statusBarItem, onUpdate) 
             ideFlushSettledTimer = null;
           }
           ensureDefaultPluginsFolderInGlobalConfig();
+          cleanupOrphanedExcludesInJsonConfig(getGlobalPluginsJsonPath());
+          cleanupOrphanedExcludesInJsonConfig(getGlobalSkillsJsonPath());
           touchAntigravityConfigs();
           try {
             await vscode.commands.executeCommand('antigravity.restartLanguageServer');
@@ -685,8 +741,23 @@ function setupWebviewMessagingShared(webview, context, statusBarItem, onUpdate) 
 
       case 'getIdeLiveContext':
         try {
-          const liveCtx = scanIdeLiveContext(true);
+          const roots = getWorkspaceRoots();
+          const liveCtx = scanIdeLiveContext(true, roots);
           webview.postMessage({ command: 'liveContextData', data: liveCtx });
+          const gPlugins = scanPlugins(getActivePluginsPath(), roots);
+          const bPlugins = scanBuiltinPlugins(roots, 'ide');
+          const seen = new Set([
+            ...gPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase()),
+            ...bPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase())
+          ]);
+          const lPlugins = scanLocalPlugins(roots, seen);
+          engineOracle.refreshEngineOracleAsync([...gPlugins, ...lPlugins, ...bPlugins], { force: true }).then((res) => {
+            if (res) {
+              const refreshedCtx = scanIdeLiveContext(true, roots);
+              webview.postMessage({ command: 'liveContextData', data: refreshedCtx });
+              onUpdate();
+            }
+          }).catch(() => {});
         } catch (err) {
           logDebug(`getIdeLiveContext error: ${err.message}`);
           webview.postMessage({ command: 'liveContextData', data: { available: false, error: err.message } });
@@ -840,7 +911,7 @@ function setupWebviewMessagingShared(webview, context, statusBarItem, onUpdate) 
 
           if (action === 'enable' || action === true) {
             const activePluginsPath = getActivePluginsPath();
-            const isDefaultGlobal = pluginPhysicalPath && path.normalize(pluginPhysicalPath).toLowerCase().startsWith(path.normalize(activePluginsPath).toLowerCase());
+            const isDefaultGlobal = !!(pluginPhysicalPath && isSubpathOf(pluginPhysicalPath, activePluginsPath));
             let isGloballyDisabled = false;
             if (pluginPhysicalPath && fs.existsSync(pluginPhysicalPath)) {
               try {
@@ -924,7 +995,7 @@ function setupWebviewMessagingShared(webview, context, statusBarItem, onUpdate) 
 
           if (action === 'enable' || action === true) {
             const activeSkillsPath = getActiveSkillsPath();
-            const isDefaultGlobal = skillPhysicalPath && path.normalize(skillPhysicalPath).toLowerCase().startsWith(path.normalize(activeSkillsPath).toLowerCase());
+            const isDefaultGlobal = !!(skillPhysicalPath && isSubpathOf(skillPhysicalPath, activeSkillsPath));
             const globalSkillsJson = getGlobalSkillsJsonPath();
             const isGloballyExcluded = isNameExcludedInJsonConfig(globalSkillsJson, skillName, skillPhysicalPath);
 
@@ -1616,6 +1687,15 @@ function setupWebviewMessagingShared(webview, context, statusBarItem, onUpdate) 
           }
         } catch (err) {
           vscode.window.showErrorMessage(`Failed to save plugin metadata: ${err.message}`);
+        }
+        break;
+
+      case 'updateSkillMarks':
+        try {
+          await updateSkillFileMarks(message.physicalPath, message.patch || {}, lang);
+          await notifyAndUpdate();
+        } catch (err) {
+          vscode.window.showErrorMessage(`Failed to update SKILL.md marks: ${err.message}`);
         }
         break;
 

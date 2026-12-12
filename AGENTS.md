@@ -5,11 +5,13 @@
 
 ---
 
-## 1. Обзор архитектуры проекта и двусоставная структура (Dual Ecosystem)
+## 1. Обзор архитектуры проекта и трёхцелевая экосистема (3-Target Monorepo Ecosystem)
 
-Проект **Antigravity Plugin Manager** развивается в рамках двух тесно связанных рабочих областей (workspaces):
-1. **IDE Extension (`Antigravity Plugin Manager`)** — расширение для IDE Antigravity (VS Code Fork). Предоставляет встроенную вкладку управления контекстом внутри окна редактора.
-2. **Desktop Standalone App (`AI Skill & Plugin Manager Desktop`)** — автономное настольное приложение на базе Electron для пользователей десктопного окружения **Antigravity 2.0 (Desktop)**, консоли **Antigravity CLI (`agy`)**, а также будущих сред Claude Code и Codex.
+Проект **Antigravity Plugin Manager** развивается как единый трёхцелевой монорепозиторий с общим файловым ядром и общим интерфейсом `/webview/`:
+1. **IDE Extension (`Antigravity Plugin Manager`, сборка `.vsix`)** — расширение для IDE Antigravity (VS Code Fork). Предоставляет встроенную вкладку управления контекстом внутри окна редактора.
+2. **Desktop Standalone App (`AI Skill & Plugin Manager Desktop`, сборка `.exe` / `dist-win-unpacked/`)** — автономное настольное приложение на базе Electron с левой сворачиваемой боковой панелью переключения 3 целевых ИИ-сред (`#env-sidebar-rail`: **Antigravity 2.0**, **IDE Antigravity**, **DeepSeek Harness (DSH)**), а также будущих сред Claude Code и Codex.
+3. **DeepSeek Harness Standalone Plugin (`@maximxr/dsh-project-sets` в [/dsh/](/dsh/), сборка `.tgz`)** — нативный самодостаточный npm-плагин для среды DeepSeek Harness (нуль внешних зависимостей). Управляет общим пулом процессов `SharedMcpPool`, защитой префикс-кэша до `/compact` (`AgentMcpRouter`), инспектором `ChatToolsModal` и монтирует прямо внутрь вкладки `main` DSH наш полноценный общий интерфейс `/webview/` (`UnifiedWebviewPanel` через `<iframe srcDoc>` + RPC-мост `/api/project-sets/rpc`) с живым переключением тем оформления (**Авто — тема DSH** `--dsw-alias-*` vs **Фирменная Dark**). При сборке `node dsh/build.mjs` (`npm pack`) общие модули `/services/`, `/locales/` и `/webview/` автоматически вендорятся в `/dsh/vendor/` (`{"type": "commonjs"}`), поэтому пакет публикуется и устанавливается в любой профиль DSH полностью автономно без внешних NTFS Junction.
+4. **Shared Artifact Core ([/services/shared-core/index.cjs](/services/shared-core/index.cjs), внутренний пакет `@local/ai-artifact-core`)** — единое нуль-зависимое файловое ядро (парсер/валидатор `SKILL.md`, хирургическая запись кросс-платформенных меток `disable-model-invocation` и `user-invocable`, атомарная запись JSON и 3-уровневое разрешение `project -> global -> base` и режимов MCP `lazy`/`brief`/`eager`), совместно используемое всеми 3 целями сборки без дублирования кода.
 
 ### Разделение ответственности сканеров (Scanner Separation)
 Чтобы избежать путаницы между контекстами окна IDE и десктопными проектами:
@@ -108,9 +110,10 @@
 ├── package.json               # Манифест расширения, команды, настройки, зависимости
 ├── package.nls.json           # Локализация манифеста (английский)
 ├── package.nls.ru.json        # Локализация манифеста (русский)
-├── build.bat                  # Унифицированный диспетчер сборки (build.bat [ide|desktop|all])
-├── build-all.bat              # Ярлык полной одновременной сборки (.vsix + Desktop распакованный)
+├── build.bat                  # Унифицированный диспетчер сборки (build.bat [ide|desktop|dsh|all])
+├── build-all.bat              # Ярлык полной сборки всех 3 целей (.vsix + Desktop + DSH .tgz)
 ├── build-desktop.bat          # Прямой ярлык сборки десктопного приложения (.exe / dist-win-unpacked)
+├── build-dsh.bat              # Прямой ярлык сборки автономного npm-плагина DSH (.tgz + client.js + vendor/)
 ├── build-ide.bat              # Прямой ярлык сборки расширения IDE (.vsix)
 ├── README.md                  # Документация для пользователей
 ├── CHANGELOG.md               # История изменений и релизов
@@ -119,10 +122,15 @@
 ├── .gitignore                 # Исключения для Git
 │
 ├── services/                  # Сервисный слой бэкенда (SSOT ядра)
-│   ├── fsUtils.js             # Системные пути, hydrateWebviewHtml, getWebviewScript, safeMoveDir, парсер frontmatter
-│   ├── scanners.js            # Сканирование ресурсов (плагины, навыки, сценарии, правила, MCP, хуки)
+│   ├── shared-core/           # Общее файловое ядро `@local/ai-artifact-core` (вендорится в `/dsh/vendor/` при сборке DSH)
+│   │   ├── index.cjs          # Парсер/валидатор SKILL.md, writeSkillMarks, 3-tier switch & MCP mode math
+│   │   └── package.json       # Локальный манифест `@local/ai-artifact-core`
+│   ├── dshAdapter.js          # Адаптер профиля DeepSeek Harness (`sources.json`, `global.json`, `.dsh/sets.json`)
+│   ├── fsUtils.js             # Системные пути, hydrateWebviewHtml, getWebviewScript, inspectRuleFile, парсер frontmatter
+│   ├── engineOracle.js        # Асинхронный оракул сверки с нативным ядром Antigravity (`agy plugin list/validate --json`)
+│   ├── scanners.js            # Сканирование ресурсов (плагины, навыки, сценарии, правила, `rules.json`, MCP, хуки)
 │   ├── updater.js             # Движок проверки обновлений (плагины и Desktop App) и доставки через Git
-│   └── actions.js             # Мутации: toggleItem, createItem, deleteItem, moveItem, toggleHook
+│   └── actions.js             # Мутации: toggleItem, createItem, deleteItem, moveItem, toggleHook, updateSkillFileMarks
 │
 ├── webview/                   # Фронтенд интерфейса управления
 │   ├── index.html             # HTML-разметка с плейсхолдерами локализации {{t.key}}
@@ -155,13 +163,24 @@
 │   ├── start.bat              # Запуск десктопа в 1 клик
 │   ├── services/
 │   │   └── projects.js        # Сканер проектов Antigravity 2.0 и файловый вотчер
-│   └── test/                  # Инфраструктура автотестов (move_architecture, html_hydration, app_update)
+│   └── test/                  # Инфраструктура автотестов (move_architecture, html_hydration, app_update, multi_env_and_shared_core)
 │
-├── dist/                      # Собранные пакеты: .vsix, .zip (для GitHub Release) и win-unpacked/
+├── dsh/                       # Автономный плагин для DeepSeek Harness (`@maximxr/dsh-project-sets`, 0 внешних зависимостей)
+│   ├── package.json           # Публикуемый npm-манифест (`prepack: node build.mjs`, `files` с `vendor/**`)
+│   ├── cordis.patch.yml       # Декларация бандла Cordis для профиля DSH
+│   ├── build.mjs              # Сборщик `client.js` и синхронизатор автономного каталога `vendor/` (gitignored)
+│   ├── index.js               # Точка входа хост-плагина DSH
+│   ├── client.js              # Скомпилированный браузерный модуль для Web ModuleLoader DSH
+│   ├── host/                  # Серверная часть DSH (`manager.js`, `mcp-pool.js`, `mcp-router.js`, `webview-rpc.js`, `vendor.js`...)
+│   ├── src/                   # Исходники UI DSH (`UnifiedWebviewPanel` + `ChatToolsModal` + `CreateMcpModal` + `entry-points.js`)
+│   └── verify-*.mjs           # Набор из 4 верификационных сьютов (`npm --prefix dsh test`)
+│
+├── dist/                      # Собранные пакеты: .vsix, .zip, .exe и автономный npm-архив DSH (.tgz)
 ├── dist-win-unpacked/         # Готовая распакованная версия десктопного приложения (запуск в 1 клик)
 ├── docs/                      # Инженерная документация и база знаний
 │   ├── ANTIGRAVITY_CUSTOMIZATION_ENGINE.md # Архитектура движка, семантика exclude и матрица тестов
-│   └── PLAN_DESKTOP_BUILD_AND_REFACTORING.md # План архитектурного рефакторинга и сборки
+│   ├── PLAN_DESKTOP_BUILD_AND_REFACTORING.md # План архитектурного рефакторинга и сборки
+│   └── PLAN_UNIFIED_MULTI_HOST_ARCHITECTURE.md # Архитектура объединения Antigravity (2.0 & IDE) + DSH и изоляции dsh-agy-native
 └── drafts/                    # Черновики и заметки к будущим релизам
 ```
 
@@ -187,31 +206,38 @@
 | **Изменить механизм путей, ссылок, сборки скриптов или гидратации шаблонов** | [/services/fsUtils.js](/services/fsUtils.js) | Функции путей `getActive*Path`, `getBuiltinPath`, `getWebviewScript`, `hydrateWebviewHtml`, `safeMoveDir`, `createLink`, `parseFrontmatter`, `readPluginInfo`. |
 | **Изменить операции включения/выключения, создания, удаления, перемещения, метаданных** | [/services/actions.js](/services/actions.js) | Функции `toggleItem`, `createItem`, `deleteItem`, `moveItem`, `savePluginMetadata`, `toggleHook`. Помнить: для плагинов активное состояние — физическая папка в `plugins/`, синхронизация в `plugin.json` и `config.json`. |
 | **Изменить проверку или доставку обновлений плагинов** | [/services/updater.js](/services/updater.js), [/extension.js](/extension.js), [/webview/js/modals.js](/webview/js/modals.js) | Функции `checkPluginUpdate`, `checkAllUpdates`, `updatePlugin`. Логика парсинга репозиториев, сравнения semver и гибридной доставки через Git. |
-| **Добавить новый бэкенд-метод или IPC команду** | [/extension.js](/extension.js), [/desktop/main.js](/desktop/main.js), [/webview/js/ipc.js](/webview/js/ipc.js) | В `extension.js` и `desktop/main.js` добавить `case 'commandName'`. Во фронтенде вызывать `vscode.postMessage({ command: 'commandName', ... })`. |
+| **Добавить новый бэкенд-метод или IPC команду** | [/extension.js](/extension.js), [/desktop/main.js](/desktop/main.js), [/dsh/host/webview-rpc.js](/dsh/host/webview-rpc.js), [/webview/js/ipc.js](/webview/js/ipc.js) | В `extension.js`, `desktop/main.js` и `dsh/host/webview-rpc.js` добавить `case 'commandName'`. Во фронтенде вызывать `vscode.postMessage({ command: 'commandName', ... })`. |
 | **Изменить разметку или добавить новые блоки в UI** | [/webview/index.html](/webview/index.html) | Добавить HTML-элементы. Тексты оборачивать в плейсхолдеры `{{t.keyName}}`. |
 | **Изменить оформление, шрифты, отступы или анимации** | [/webview/style.css](/webview/style.css) | Редактировать CSS-переменные или классы компонентов. |
 | **Изменить клиентскую логику карточек, рендеринга или вкладок** | [/webview/js/cards.js](/webview/js/cards.js), [/webview/js/activeContext.js](/webview/js/activeContext.js) | Функции `render*Card`, `getStatusPillHtml`, `getScopeBadgeHtml`, `renderCurrentTab`. |
 | **Изменить модальные окна (создание, конфликты, апдейты)** | [/webview/js/modals.js](/webview/js/modals.js) | Функции `openCreateModal`, `submitCreate`, `resolveConflict`, `openPluginUpdateModal`. |
+| **Изменить общую логику `SKILL.md` меток (`disable-model-invocation` / `user-invocable`) или адаптер профиля DSH** | [/services/shared-core/index.cjs](/services/shared-core/index.cjs), [/services/dshAdapter.js](/services/dshAdapter.js) | `writeSkillMarks`, `inspectSkillText`, `collectDshData`, `writeDshGlobalSwitch`, `writeDshProjectSwitch`, `writeDshMcpMode`. |
+| **Изменить левую боковую панель переключения сред (`desktop` / `ide` / `dsh`)** | [/webview/index.html](/webview/index.html), [/webview/style.css](/webview/style.css), [/webview/js/controls.js](/webview/js/controls.js), [/desktop/main.js](/desktop/main.js) | Компонент `#env-sidebar-rail`, функции `switchEnvironmentTarget`, `toggleEnvRailCollapsed`, `renderEnvironmentSidebar`. |
 | **Изменить селекторы проектов, воркспейсов, Soft Apply** | [/webview/js/controls.js](/webview/js/controls.js) | Функции селектора проектов Antigravity 2.0, переключения скоупа, `triggerSoftApply`. |
 | **Добавить или скорректировать переводы интерфейса** | [/locales/translations.js](/locales/translations.js) | Добавить ключи синхронно в блоки `en` и `ru`. При необходимости обновить `/package.nls.json` и `/package.nls.ru.json`. |
+| **Изменить нативный плагин DSH (`SharedMcpPool`, `AgentMcpRouter`, `ChatToolsModal`, тему или RPC-мост)** | [/dsh/host/](/dsh/host/), [/dsh/src/](/dsh/src/), [/dsh/build.mjs](/dsh/build.mjs) | После правок в `dsh/src/*` пересобрать клиент через `node dsh/build.mjs` (или `build-dsh.bat`) и прогнать `npm --prefix dsh test`. |
 | **Собрать расширение IDE (.vsix)** | [/package.json](/package.json), [/CHANGELOG.md](/CHANGELOG.md), [/build.bat](/build.bat), [/build-ide.bat](/build-ide.bat) | Поднять версию в `package.json`, выполнить `build-ide.bat` (или `build.bat ide`). Результат в `/dist/`. |
 | **Собрать десктопное приложение (.exe / .zip)** | [/desktop/package.json](/desktop/package.json), [/build.bat](/build.bat), [/build-desktop.bat](/build-desktop.bat) | Выполнить `build-desktop.bat` (или `build.bat desktop`). Результат в `/dist/` (`win-unpacked/`, `.zip` для GitHub и Portable `.exe`). |
-| **Собрать все продукты сразу** | [/build.bat](/build.bat) | Выполнить `build.bat all`. Оба артефакта (.vsix и .exe) соберутся в единый `/dist/`. |
+| **Собрать автономный плагин DSH (.tgz)** | [/dsh/package.json](/dsh/package.json), [/dsh/build.mjs](/dsh/build.mjs), [/build.bat](/build.bat), [/build-dsh.bat](/build-dsh.bat) | Выполнить `build-dsh.bat` (или `build.bat dsh`). Синхронизирует версию, вендорит `/dsh/vendor/`, собирает `client.js` и пакует `/dist/maximxr-dsh-project-sets-<ver>.tgz`. |
+| **Собрать все 3 продукта сразу** | [/build.bat](/build.bat), [/build-all.bat](/build-all.bat) | Выполнить `build-all.bat` (или `build.bat all`). Все 3 артефакта (`.vsix`, `.exe`/`.zip` и `.tgz`) соберутся в единый `/dist/`. |
 
 ---
 
 ## 5. Важные технические ограничения и паттерны
 
-1. **Нативный механизм Antigravity (Native IDE & Desktop Dual Sync Engine):**
-   - Для **Antigravity IDE** источником истины активности плагина является манифест `plugin.json` (`"disabled": true/false`).
-   - Для десктопного приложения **Antigravity 2.0** и CLI используется `~/.gemini/config/config.json` (`"plugins": { "<name>": { "enabled": true/false } }`), с fallback на манифест `plugin.json`.
-   - Расширение читает статус активности из `plugin.json` (обеспечивая 100% синхронизацию с встроенным окном настроек Antigravity IDE), а при переключении тумблера производит синхронную запись в оба места: `plugin.json` (`disabled`) и `config.json` (`enabled`).
-   - Физическое перемещение папок в storage и создание NTFS Junctions полностью упразднены — каталоги плагинов всегда остаются на своих физических местах.
-   - Автоматическая миграция: при старте расширение переносит отключенные плагины из `plugins_storage` обратно в `~/.gemini/config/plugins/` и фиксирует их отключенными в `plugin.json` и `config.json`.
-2. **Встроенные системные компоненты (Built-in Components):**
-   - IDE Antigravity поставляет встроенные навыки и конфигурации в каталоге `~/.gemini/antigravity-ide/builtin` (например, `builtin/skills/agy-customizations`, `builtin/skills/antigravity_guide`, `builtin/skills/permissioned-github`, а также `antigravity-ide/mcp_config.json`).
-   - Отображаются с пометкой `isBuiltin: true`, `isProtected: true` и бейджем «Встроенный» (`res-builtin`).
-   - **Строго Read-Only**: тумблер активности скрыт/заблокирован (всегда активны), кнопки перемещения и удаления отсутствуют в UI и жестко блокируются бэкендом. Просмотр файлов в редакторе разрешен.
+1. **Трёхрежимный детерминированный движок (Multi-Environment Profile: `desktop` vs `ide` vs `dsh`):**
+   - Ядро определяет активную среду через `getRuntimeTarget()` / `isIdeRuntime()` / `isDshRuntime()` в [/services/fsUtils.js](/services/fsUtils.js) (`extension.js` фиксирует `'ide'`, а `desktop/main.js` позволяет переключать `'desktop'`, `'ide'` и `'dsh'` из левой боковой панели `#env-sidebar-rail` с сохранением в `antigravity_desktop_config.json`).
+   - **Профиль `'dsh'` (DeepSeek Harness):** делегирует сбор и мутации в [/services/dshAdapter.js](/services/dshAdapter.js) (`%DSH_HOME%/profiles/web/project-sets/{sources,global}.json` и `<wsRoot>/.dsh/sets.json`), отображает селектор режимов кэша MCP (`brief` / `lazy` / `eager` + запись в `mcp_config.json`), скрывает неприменимые вкладки (`Воркфлоу`, `Хуки`) и маркирует правила не-`always_on` как пропускаемые в DSH.
+   - **Профиль `'desktop'` (Antigravity 2.0 & CLI `agy`):** запись в `~/.gemini/config/config.json` (`"plugins": { "<dirName>": { "enabled": true/false } }`, ключ — строго имя папки плагина) имеет высший приоритет над полем `"disabled"` в `plugin.json` (`config.json` → `plugin.json` → `plugins.json` → `.agents/plugins.json`).
+   - **Профиль `'ide'` (расширение `.vsix` внутри Antigravity IDE v1.107):** игнорирует секцию плагинов `config.json` (так как сама IDE её не читает) и вычисляет активность строго по `!plugin.json.disabled` + `plugins.json` + `.agents/plugins.json`, фиксируя флаг `crossHostMismatch` при расхождении с `config.json`. При переключении тумблера стандартного глобального плагина из любой среды `actions.togglePluginGlobal` синхронно обновляет все три хранилища (`plugin.json`, `config.json`, `plugins.json`).
+   - Все проверки вложенности путей выполняются исключительно через `isSubpathOf` / `isSameOrSubpathOf` в [/services/fsUtils.js](/services/fsUtils.js) с обязательным разделителем `path.sep` на границе сегмента (исключает ложные срабатывания соседних папок с общим префиксом, таких как `plugins` и `plugins-corp`, или `plugins` и `plugins_storage`).
+   - Относительные пути внутри `<wsRoot>/.agents/plugins.json` и `.agents/skills.json` разрешаются относительно корня рабочей области `<wsRoot>` (`getConfigResolutionBaseDir`), а несуществующие пути игнорируются при сопоставлении проектных включений (`isPathInJsonConfigEntries`).
+   - Запись в `config.json`, `plugins.json` и `skills.json` выполняется атомарно (`writeFileAtomicSync`), а устаревшие `exclude`-записи несуществующих подпапок автоматически очищаются (`cleanupOrphanedExcludesInJsonConfig`).
+2. **Встроенные системные компоненты и инспектор контекста по среде (Host-Specific Built-in & Live Context Audit):**
+   - `getBuiltinPath(target)` в [/services/fsUtils.js](/services/fsUtils.js) выбирает каталог встроенных ресурсов активной среды: `~/.gemini/antigravity-ide/builtin` в режиме `'ide'` и `~/.gemini/antigravity/builtin` в режиме `'desktop'`. При этом `getBuiltinPaths()` защищает **оба** каталога от удаления, перемещения и модификации на диске (`isProtected: true`, Read-Only).
+   - **Встроенные плагины (`scanBuiltinPlugins` в [/services/scanners.js](/services/scanners.js), например `Swarm` в `builtin/plugins/swarm`)**: автоматически обнаруживаются вместе с вложенными UI/фоновыми панелями `sidecars/<id>/sidecar.json` (`readPluginInfo` в [/services/fsUtils.js](/services/fsUtils.js) и сверка `components.sidecars` в [/services/engineOracle.js](/services/engineOracle.js)). В режиме Antigravity 2.0 (`'desktop'`) встроенные плагины глобально включаются и отключаются строго через `~/.gemini/config/config.json` (`plugins.<dirName>.enabled = true/false` в `actions.togglePluginGlobal`) без записи в `builtin/.../plugin.json` и без `exclude` в `plugins.json`, а кнопки удаления, перемещения, проектного переопределения и инлайн-редактирования метаданных в UI скрыты и заблокированы на бэкенде.
+   - `readSkillInfo` учитывает фронтматтер `disable-model-invocation: true` (навыки только для ручного вызова в Antigravity 2.0), а `scanAllRules` помечает пустые 0-байтовые системные файлы (`isEmpty: true`, `isEnabled: false`), не попадающие в `<user_rules>`.
+   - Инспектор контекста (`scanIdeLiveContext` в [/services/scanners.js](/services/scanners.js), модальное окно в [/webview/js/modals.js](/webview/js/modals.js)) адаптируется под хост: в `'ide'` читает `antigravity-ide/brain` и `antigravity-ide/conversations/*.db`, а в `'desktop'` — `antigravity/brain/<id>/.../transcript.jsonl` + `agy plugin list --json`, выводя предупреждения о битых путях, осиротевших `exclude` и расхождениях `IDE ↔ 2.0`.
 3. **Защищенные глобальные правила:**
    - Глобальные правила ограничены двумя системными файлами: `~/.gemini/GEMINI.md` и `~/.gemini/AGENTS.md`.
    - Их запрещено удалять или перемещать (`isProtected: true`). Создание новых глобальных правил заблокировано на уровне бэкенда и валидации UI (правила создаются в рабочих проектах или плагинах).
@@ -259,7 +285,10 @@
    - **4 варианта каталогов проекта**: согласно официальному руководству Antigravity (`agy-customizations`), проектными каталогами кастомизации признаются `.agents/`, `.agent/`, `_agents/`, `_agent/`. Сканеры ядра (`scanners.js` и `fsUtils.js`) автоматически обходят все 4 каталога для правил (`rules/`), навыков (`skills/`), сценариев (`workflows/`), MCP (`mcp_config.json`) и хуков (`hooks.json`).
    - **Строго 2 имени корневых правил (`AGENTS.md` и `GEMINI.md`)**: согласно нативному поведению Antigravity IDE, файлы вроде `AGENT.md` или `AGENT_RULES.md` движком редактора игнорируются. Корневыми правилами признаются исключительно `AGENTS.md` и `GEMINI.md`.
    - **Рекурсивное сканирование правил**: правила в `<folder>/rules/` и `plugins/<name>/rules/` сканируются рекурсивно (`rules/**/*.md`), поддерживая структурирование по подпапкам.
-   - **Правила внутри плагинов**: правила из папки `rules/` плагина, а также корневые файлы `AGENTS.md` и `GEMINI.md` плагина автоматически агрегируются в `plugin.rules` и отображаются во вкладке «Правила» и в дашборде «Активное» с привязкой к активности родительского плагина (`p.isEnabled`).
+   - **Правила внутри плагинов и двухконтурная сверка с ядром (`engineOracle.js`)**:
+     - Согласно спецификации Antigravity (`agy-customizations`) и поведению `GetAllPlugins` Language Server, плагин экспортирует в контекст только правила из подпапки `rules/` (`plugins/<name>/rules/*.md`). Корневые `AGENTS.md` и `GEMINI.md` в папке самого плагина являются локальными инструкциями репозитория плагина и не агрегируются в `plugin.rules` (они подхватываются только как `isWorkspace: true`, если сам каталог плагина открыт как текущий Workspace).
+     - Хелпер `inspectRuleFile` в [/services/fsUtils.js](/services/fsUtils.js) разворачивает инклюды `@[label](path)`, вычисляет обрезку по лимиту ядра `24 000` байт на файл (`isTruncated: true`, также применяется к телу `SKILL.md`), проверяет обязательный `trigger` (`always_on`, `model_decision`, `glob`, `manual`) для модульных правил в `rules/`, контролирует глубину сканирования `1 уровень` (`nested_depth`) и поддерживает манифесты `rules.json`, глобальные модульные правила `~/.gemini/config/rules/*.md`, обход вверх до `.git` и расчёт общего бюджета правил `20 000` токенов.
+     - Фоновый сервис [/services/engineOracle.js](/services/engineOracle.js) неблокирующе опрашивает официальный бинарник `agy` (`agy plugin list --json` и `agy plugin validate <dir> --json` с кэшированием по `mtime`). При любом расхождении состояния переключателя или числа распознанных компонентов между нашим сканером и загрузчиком `agy` на карточке и в окне «Контекст ИИ» зажигается предупреждение `⚡ Расхождение с ядром` (`engineMismatch: true`), позволяющее мгновенно отследить изменения в будущих версиях сканеров Antigravity.
    - **Авто-восстановление контекста в Desktop**: десктопное приложение при запуске автоматически определяет активный проект Antigravity 2.0 (из `app_storage.json`), сохраненный выбор из конфигурации или аргумент командной строки (CLI `agy-desktop <folder>`), не оставляя пользователя с пустым списком.
 10. **Детали плагина (Plugin Details View & Hero Card):**
    - Липкая шапка `.detail-header` максимально разгружена: содержит только навигацию `[← На главную]` и `[↻ Обновить]`.
@@ -269,7 +298,7 @@
      - Имя плагина (редактируемое), ID с копированием, чипы версии, автора, скоупа и статуса.
      - Независимый глобальный тумблер и 3-позиционный контрол переопределения для проекта (`[ По умолч. | ✓ Вкл | ✕ Выкл ]`).
      - Редактируемый блок описания плагина.
-   - Внутри карточки деталей динамически отображаются все 5 категорий вложенных ресурсов: Навыки (`Skills`), Правила (`Rules`), Воркфлоу (`Workflows`), MCP Серверы (`MCP`), Хуки (`Hooks`).
+   - Внутри карточки деталей динамически отображаются все 6 категорий вложенных ресурсов: Навыки (`Skills`), Правила (`Rules`), Воркфлоу (`Workflows`), MCP Серверы (`MCP`), Хуки (`Hooks`) и UI/фоновые панели (`Sidecars`).
    - Карточки навыков внутри деталей плагина стандартизированы под единую сетку действий 2x2 (`.card-actions-grid`).
    - Если плагин не содержит ресурсов, выводится адаптивное уведомление `noPluginResources`.
    - Отказоустойчивость Webview: все функции действий объявлены как top-level `function` и продублированы на `window`, переменные состояния вынесены наверх скрипта во избежание TDZ, а `window.onerror` автоматически передает ошибки рендеринга в бэкенд-лог расширения `plugin_manager_debug.log`.
@@ -503,7 +532,7 @@
       - Функция `getWorkspaceCustomizationDirs` и все сканеры (`scanAllRules`, `scanLocalSkills`, `scanLocalWorkflows`, `scanAllMcpServers`, `scanAllHooks`) сканируют все 4 варианта с рекурсивным обходом подкаталогов (`rules/**/*.md`).
       - Строгое соответствие стандарту корневых правил: ядро Antigravity считывает из корня проекта исключительно `AGENTS.md` и `GEMINI.md` (файлы с другими именами, например `AGENT.md`, игнорируются ядром и не подгружаются в сканере во избежание ложной иллюзии активности).
     - **Обнаружение правил внутри подключенных плагинов (Plugin Bundled Rules)**:
-      - Функция `readPluginInfo` рекурсивно собирает правила из папки `rules/` плагина, а также корневые `AGENTS.md` и `GEMINI.md` плагина.
+      - Функция `readPluginInfo` рекурсивно собирает правила строго из подкаталога `rules/` плагина (`plugins/<name>/rules/**/*.md`), игнорируя корневые `AGENTS.md` и `GEMINI.md` репозитория плагина (которые не экспортируются движком Antigravity в сторонние проекты).
       - В `scanAllRules` правила из активных плагинов включаются в общий пул правил с флагом `isPlugin: true`, отображая родительский плагин и корректный статус активности.
     - **Автогидратация воркспейса в Desktop (`initDesktopWorkspace`)**:
       - При старте `desktop/main.js` автоматически инициализирует рабочую область из аргументов командной строки, сохраненного выбора проекта в `antigravity_desktop_config.json` или системного реестра активных проектов `app_storage.json`.

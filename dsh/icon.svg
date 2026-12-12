@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="Project plugins">
+  <!-- Stacked project capability layers bound by a connector below (36x36 DSH artwork spec). -->
+  <g fill="none" stroke="#247bbf" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M18 5.5 30 11.5 18 17.5 6 11.5 18 5.5Z" />
+    <path d="M6 18 18 24l12-6" />
+    <path d="M13.5 26.5V30a2 2 0 0 0 2 2h5a2 2 0 0 0 2-2v-3.5" />
+  </g>
+  <circle cx="18" cy="11.5" r="2.3" fill="#247bbf" />
+</svg>

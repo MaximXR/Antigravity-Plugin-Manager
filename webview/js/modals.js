@@ -182,6 +182,7 @@ function handleCategoryChange() {
   
   if (category === 'skill' || category === 'rule') {
     pluginsData.forEach(p => {
+      if (p.isBuiltin || p.isProtected) return;
       const opt = document.createElement('option');
       opt.value = 'plugin';
       opt.setAttribute('data-id', p.id);
@@ -319,6 +320,35 @@ function showCreateError(msg) {
 }
 window.showCreateError = showCreateError;
 
+function updateEngineWarningToolbarBadge() {
+  const badge = document.getElementById('engine-warn-badge');
+  if (!badge) return;
+  const ctx = window.currentLiveContext;
+  if (!ctx || !ctx.available) {
+    badge.textContent = '';
+    badge.style.display = 'none';
+    return;
+  }
+  const divCount = Array.isArray(ctx.engineDivergences) ? ctx.engineDivergences.length : 0;
+  const truncCount = typeof ctx.truncatedRulesCount === 'number' ? ctx.truncatedRulesCount : 0;
+  const skipCount = typeof ctx.skippedRulesCount === 'number' ? ctx.skippedRulesCount : 0;
+  const overBudget = ctx.rulesOverBudget ? 1 : 0;
+  const activePluginErrors = Array.isArray(ctx.engineFindings)
+    ? ctx.engineFindings.filter(f => f && f.isEnabled && f.severity === 'error').length
+    : 0;
+
+  const totalAlerts = divCount + truncCount + skipCount + overBudget + activePluginErrors;
+  if (totalAlerts > 0) {
+    badge.textContent = String(totalAlerts);
+    badge.style.background = (divCount > 0 || overBudget > 0 || activePluginErrors > 0) ? '#dc2626' : '#d97706';
+    badge.style.display = 'inline-block';
+  } else {
+    badge.textContent = '';
+    badge.style.display = 'none';
+  }
+}
+window.updateEngineWarningToolbarBadge = updateEngineWarningToolbarBadge;
+
 // --- Live Context Modal Handlers ---
 function openLiveContextModal(event) {
   if (event) event.stopPropagation();
@@ -347,57 +377,199 @@ window.requestLiveContext = requestLiveContext;
 function renderLiveContextModal() {
   const body = document.getElementById('live-context-body');
   if (!body) return;
+  body.textContent = '';
+
   const ctx = window.currentLiveContext;
   if (!ctx || !ctx.available) {
-    body.innerHTML = `<div style="text-align:center; padding: 24px; color: var(--text-muted);">${t('liveContextNoData', 'Нет данных о недавних диалогах IDE')}</div>`;
+    const emptyEl = document.createElement('div');
+    emptyEl.style.cssText = 'text-align:center; padding: 24px; color: var(--text-muted);';
+    emptyEl.textContent = t('liveContextNoData', 'Нет данных о недавних диалогах IDE');
+    body.appendChild(emptyEl);
     return;
   }
 
   const dateStr = ctx.updatedAt ? new Date(ctx.updatedAt).toLocaleTimeString() : '—';
-  const activePluginsSet = new Set((ctx.activePlugins || []).map(p => p.toLowerCase()));
+  const activePluginsSet = new Set((ctx.activePlugins || []).map(p => String(p).toLowerCase()));
+
+  // Summary card
+  const summaryCard = document.createElement('div');
+  summaryCard.className = 'live-ctx-card';
+
+  const headerMeta = document.createElement('div');
+  headerMeta.className = 'live-ctx-header-meta';
+
+  const convoSpan = document.createElement('span');
+  convoSpan.textContent = `${t('liveContextActiveConvo', 'Активный диалог:')} `;
+  const convoCode = document.createElement('code');
+  convoCode.style.color = '#93c5fd';
+  convoCode.textContent = ctx.conversationId ? `${ctx.conversationId.slice(0, 8)}...` : '—';
+  convoSpan.appendChild(convoCode);
+  headerMeta.appendChild(convoSpan);
+
+  const updSpan = document.createElement('span');
+  updSpan.textContent = `${t('liveContextLastUpdated', 'Обновлено:')} `;
+  const updBold = document.createElement('b');
+  updBold.textContent = dateStr;
+  updSpan.appendChild(updBold);
+  headerMeta.appendChild(updSpan);
+  summaryCard.appendChild(headerMeta);
+
+  const metricsRow = document.createElement('div');
+  metricsRow.style.cssText = 'display: flex; flex-wrap: wrap; gap: 12px; font-size: 11.5px; color: var(--text-muted); margin-top: 4px;';
+
+  const addMetric = (label, val, color) => {
+    const item = document.createElement('span');
+    item.textContent = `${label} `;
+    const b = document.createElement('b');
+    b.style.cssText = `color: ${color}; font-size: 13px;`;
+    b.textContent = String(val);
+    item.appendChild(b);
+    metricsRow.appendChild(item);
+  };
+
+  addMetric(t('liveContextSkillsCount', 'Навыков в <skills>:'), ctx.skillsCount || 0, '#34d399');
+  if (ctx.manualOnlySkillsCount > 0) {
+    addMetric('Slash-only:', ctx.manualOnlySkillsCount, '#fbbf24');
+  }
+  if (typeof ctx.rulesCount === 'number') {
+    addMetric('Правил:', ctx.rulesCount, '#60a5fa');
+  }
+  if (typeof ctx.rulesEstimatedTokens === 'number' && typeof ctx.rulesTokenBudget === 'number') {
+    const kb = Math.round((ctx.rulesLoadedBytes || 0) / 1000);
+    addMetric(
+      t('liveCtxRulesBudget', 'Бюджет правил:'),
+      `~${ctx.rulesEstimatedTokens.toLocaleString()} / ${ctx.rulesTokenBudget.toLocaleString()} ${t('liveCtxTokensUnit', 'ток.')} (${kb} KB)`,
+      ctx.rulesOverBudget ? '#f87171' : '#34d399'
+    );
+  }
+  if (ctx.truncatedRulesCount > 0) {
+    addMetric(t('liveCtxTruncatedLabel', 'Обрезано (>24 КБ):'), ctx.truncatedRulesCount, '#fbbf24');
+  }
+  if (ctx.skippedRulesCount > 0) {
+    addMetric(t('liveCtxSkippedLabel', 'Пропущено ядром:'), ctx.skippedRulesCount, '#f97316');
+  }
+  if (ctx.manualRulesCount > 0) {
+    addMetric(t('liveCtxManualLabel', 'Вручную (@):'), ctx.manualRulesCount, '#a5b4fc');
+  }
+  if (typeof ctx.mcpCount === 'number') {
+    addMetric('MCP:', ctx.mcpCount, '#c084fc');
+  }
+  if (typeof ctx.lastInputTokens === 'number') {
+    addMetric('Input tokens:', ctx.lastInputTokens.toLocaleString(), '#e2e8f0');
+  }
+  if (ctx.runtimeTarget) {
+    const hostBadge = document.createElement('span');
+    hostBadge.style.cssText = 'color: #93c5fd; font-weight: 600;';
+    hostBadge.textContent = ctx.runtimeTarget === 'ide' ? '⚡ Режим: Antigravity IDE' : '⚡ Режим: Antigravity 2.0';
+    metricsRow.appendChild(hostBadge);
+  }
+  if (ctx.cliVerified) {
+    const cliBadge = document.createElement('span');
+    cliBadge.style.cssText = 'color: #34d399; font-weight: 600;';
+    cliBadge.textContent = '✓ CLI agy';
+    metricsRow.appendChild(cliBadge);
+  }
+  summaryCard.appendChild(metricsRow);
+  body.appendChild(summaryCard);
+
+  // Plugins block
+  const pluginsSection = document.createElement('div');
+  const pluginsTitle = document.createElement('div');
+  pluginsTitle.style.cssText = 'font-weight: 600; font-size: 12px; margin-bottom: 8px; color: #f1f5f9;';
+  pluginsTitle.textContent = t('liveContextActivePlugins', 'Плагины в промпте:');
+  pluginsSection.appendChild(pluginsTitle);
+
+  const pluginsWrap = document.createElement('div');
+  pluginsWrap.style.cssText = 'display: flex; flex-wrap: wrap; gap: 6px;';
 
   const allPlugins = pluginsData || [];
-  const managerActivePlugins = allPlugins.filter(p => p.isEnabled || p.isGloballyEnabled);
+  const managerActivePlugins = allPlugins.filter(p => p.isEnabled);
 
-  let pluginsHtml = '';
   if (managerActivePlugins.length === 0) {
-    pluginsHtml = '<div style="color: var(--text-muted); font-size: 11px;">(Нет активных плагинов)</div>';
+    const noneEl = document.createElement('div');
+    noneEl.style.cssText = 'color: var(--text-muted); font-size: 11px;';
+    noneEl.textContent = '(Нет активных плагинов)';
+    pluginsWrap.appendChild(noneEl);
   } else {
-    pluginsHtml = managerActivePlugins.map(p => {
-      const pid = (p.rawId || p.id || '').toLowerCase();
+    managerActivePlugins.forEach(p => {
+      const pid = String(p.rawId || p.id || '').toLowerCase();
       const isLive = activePluginsSet.has(pid);
-      const tagClass = isLive ? 'in-context' : 'pending';
-      const statusIcon = isLive ? '✓' : '⏳';
-      const statusText = isLive ? t('liveContextInPrompt', 'В контексте') : t('liveContextPending', 'Индексируется...');
-      return `
-        <div class="live-ctx-tag ${tagClass}">
-          <span>${escapeHtml(p.displayName || p.name)}</span>
-          <span style="opacity: 0.8; font-size: 9.5px;">${statusIcon} ${statusText}</span>
-        </div>
-      `;
-    }).join('');
+      const tag = document.createElement('div');
+      tag.className = `live-ctx-tag ${isLive ? 'in-context' : 'pending'}`;
+
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = p.displayName || p.name || p.id;
+      tag.appendChild(nameSpan);
+
+      const stSpan = document.createElement('span');
+      stSpan.style.cssText = 'opacity: 0.8; font-size: 9.5px;';
+      stSpan.textContent = `${isLive ? '✓' : '⏳'} ${isLive ? t('liveContextInPrompt', 'В контексте') : t('liveContextPending', 'Индексируется...')}`;
+      tag.appendChild(stSpan);
+
+      pluginsWrap.appendChild(tag);
+    });
+  }
+  pluginsSection.appendChild(pluginsWrap);
+  body.appendChild(pluginsSection);
+
+  // Config health warnings block
+  if (Array.isArray(ctx.configWarnings) && ctx.configWarnings.length > 0) {
+    const warnBox = document.createElement('div');
+    warnBox.style.cssText = 'margin-top: 12px; padding: 8px 10px; border-radius: 6px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); font-size: 11px; color: #fcd34d;';
+
+    const warnTitle = document.createElement('div');
+    warnTitle.style.cssText = 'font-weight: 600; margin-bottom: 4px;';
+    warnTitle.textContent = `⚠️ Найдены неактуальные записи в конфигах (${ctx.configWarnings.length}):`;
+    warnBox.appendChild(warnTitle);
+
+    ctx.configWarnings.forEach(w => {
+      const row = document.createElement('div');
+      row.style.cssText = 'margin-top: 2px; color: #fde68a; word-break: break-all;';
+      if (w.type === 'missing_path') {
+        row.textContent = `• [${w.scope}] Путь не найден: ${w.entryPath}`;
+      } else if (w.type === 'orphan_exclude') {
+        row.textContent = `• [${w.scope}] Устаревший exclude "${w.pattern}" в ${w.entryPath}`;
+      } else if (w.type === 'cross_host_mismatch') {
+        row.textContent = `• [${w.scope}] Статус "${w.pluginName}" отличается в config.json (2.0) и plugin.json (IDE) — переключите тумблер для синхронизации`;
+      } else if (w.type === 'engine_toggle_mismatch' || w.type === 'engine_component_mismatch') {
+        row.textContent = `• [⚡ ${w.scope}] Расхождение "${w.pluginName}": ${w.reason}`;
+      } else if (w.type === 'rules_budget_exceeded') {
+        row.textContent = `• [${w.scope}] Превышен общий бюджет правил: ~${w.estimatedTokens} / ${w.budgetTokens} токенов (крупные файлы будут понижены ядром до ссылок)`;
+      } else {
+        row.textContent = `• [${w.scope}] ${w.entryPath || w.pattern || ''}`;
+      }
+      warnBox.appendChild(row);
+    });
+    body.appendChild(warnBox);
   }
 
-  body.innerHTML = `
-    <div class="live-ctx-card">
-      <div class="live-ctx-header-meta">
-        <span>${t('liveContextActiveConvo', 'Активный диалог:')} <code style="color: #93c5fd;">${escapeHtml(ctx.conversationId ? ctx.conversationId.slice(0, 8) + '...' : '—')}</code></span>
-        <span>${t('liveContextLastUpdated', 'Обновлено:')} <b>${escapeHtml(dateStr)}</b></span>
-      </div>
-      <div style="font-size: 11.5px; color: var(--text-muted);">
-        ${t('liveContextSkillsCount', 'Навыков в промпте:')} <b style="color: #34d399; font-size: 13px;">${ctx.skillsCount || 0}</b>
-      </div>
-    </div>
+  // Native `agy plugin validate` findings block
+  if (Array.isArray(ctx.engineFindings) && ctx.engineFindings.length > 0) {
+    const valBox = document.createElement('div');
+    valBox.style.cssText = 'margin-top: 4px; padding: 8px 10px; border-radius: 6px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.1); font-size: 11px; color: #cbd5e1;';
 
-    <div>
-      <div style="font-weight: 600; font-size: 12px; margin-bottom: 8px; color: #f1f5f9;">
-        ${t('liveContextActivePlugins', 'Плагины в промпте:')}
-      </div>
-      <div style="display: flex; flex-wrap: wrap; gap: 6px;">
-        ${pluginsHtml}
-      </div>
-    </div>
-  `;
+    const valTitle = document.createElement('div');
+    valTitle.style.cssText = 'font-weight: 600; margin-bottom: 6px; color: #f1f5f9;';
+    valTitle.textContent = `🔍 ${t('liveCtxValidatorTitle', 'Отчёт нативного валидатора (agy plugin validate)')} (${ctx.engineFindings.length}):`;
+    valBox.appendChild(valTitle);
+
+    const listWrap = document.createElement('div');
+    listWrap.style.cssText = 'max-height: 150px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px;';
+
+    // Show findings for enabled plugins first, then disabled plugins
+    const sortedFindings = [...ctx.engineFindings].sort((a, b) => Number(Boolean(b.isEnabled)) - Number(Boolean(a.isEnabled)));
+    sortedFindings.forEach(f => {
+      const fRow = document.createElement('div');
+      fRow.style.cssText = `line-height: 1.35; word-break: break-word; opacity: ${f.isEnabled ? '1' : '0.68'};`;
+      const icon = f.severity === 'error' ? '❌' : '⚠️';
+      const stateTag = f.isEnabled ? '[ON]' : '[OFF]';
+      fRow.textContent = `${icon} ${stateTag} ${f.pluginName} → ${f.file}: ${f.message}`;
+      listWrap.appendChild(fRow);
+    });
+
+    valBox.appendChild(listWrap);
+    body.appendChild(valBox);
+  }
 }
 window.renderLiveContextModal = renderLiveContextModal;
 

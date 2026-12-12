@@ -1,0 +1,17 @@
+# @maximxr/dsh-project-sets bundle layer: one Host manager (with shared MCP pool) plus its Web panel.
+# MCP servers run once at Host level and project tools/resources/instructions strictly into
+# the scopes of chats whose project enables the owning set.
+- insert:
+    - id: project-sets
+      name: '@maximxr/dsh-project-sets'
+      config:
+        storeDirs:
+          - 'E:\\AI\\plugins-corp'
+          - 'E:\\AI\\plugins'
+          - 'E:\\AI\\plugins-external'
+        awaitMcp: false
+        enableMcpRouter: true
+        defaultMcpMode: brief
+        mountTimeoutMs: 20000
+        toolCallTimeoutMs: 180000
+        mcpIdleTimeoutMs: 60000

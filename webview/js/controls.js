@@ -30,9 +30,12 @@ function renderAntigravityProjectsSelector() {
   const isNoneSel = !activeProjectId ? 'selected' : '';
   html += `<option value="" ${isNoneSel} style="background-color: #181825; color: #94a3b8;">${escapeHtml(t('noProjectGlobalOnly', '🌐 Без проекта (только глобальный контекст)'))}</option>`;
 
-  // 2. Native Antigravity Projects group
+  // 2. Native Antigravity / DSH Projects group
   if (hasNative) {
-    html += `<optgroup label="${escapeHtml(t('antigravityProjectsGroup', 'Проекты Antigravity'))}">`;
+    const groupTitle = activeRuntimeTarget === 'dsh'
+      ? t('dshProjectsGroup', 'Рабочие проекты DSH')
+      : t('antigravityProjectsGroup', 'Проекты Antigravity');
+    html += `<optgroup label="${escapeHtml(groupTitle)}">`;
     antigravityProjectsList.forEach(p => {
       const isSel = p.id === activeProjectId ? 'selected' : '';
       const folderCount = p.folders ? p.folders.length : 1;
@@ -320,6 +323,9 @@ function renderConnectedFolders() {
 
       const badgeClass = isPlugin ? 'badge-global' : 'badge-workspace';
       const chipTooltip = `${t('clickToOpenFolder', 'Click to open folder in File Explorer')}: ${folderPath} (${typeLabel})`;
+      const dshNewPill = (activeRuntimeTarget === 'dsh' && cf.dshNewStatus !== undefined)
+        ? `<button type="button" class="repo-chip-dsh-newstatus ${cf.dshNewStatus ? 'is-on' : ''}" title="DSH newStatus" onclick="event.stopPropagation(); toggleDshSourceNewStatus('${escapeQuotes(folderPath)}', ${cf.dshNewStatus ? 'false' : 'true'})">${cf.dshNewStatus ? escapeHtml(t('dshFolderNewStatusOn', 'новые: вкл')) : escapeHtml(t('dshFolderNewStatusOff', 'новые: выкл'))}</button>`
+        : '';
 
       return `
         <div class="repo-chip" title="${escapeHtml(chipTooltip)}" onclick="openConnectedFolder('${escapeQuotes(folderPath)}')">
@@ -327,6 +333,7 @@ function renderConnectedFolders() {
           <span class="repo-chip-icon">${typeIcon}</span>
           <span class="repo-chip-name">${escapeHtml(folderName)}</span>
           <span class="repo-chip-path">${escapeHtml(folderPath)}</span>
+          ${dshNewPill}
           <button class="repo-chip-disconnect" title="${t('disconnect', 'Disconnect')}" onclick="event.stopPropagation(); disconnectFolder('${escapeQuotes(cf.sourceFile || '')}', '${escapeQuotes(cf.configuredPath || folderPath)}')">×</button>
         </div>
       `;
@@ -498,3 +505,148 @@ function switchTab(tabName) {
   scrollToStickyNav();
 }
 window.switchTab = switchTab;
+
+function toggleEnvRailCollapsed() {
+  isEnvRailCollapsed = !isEnvRailCollapsed;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      if (isEnvRailCollapsed) localStorage.removeItem('apm_env_rail_expanded');
+      else localStorage.setItem('apm_env_rail_expanded', '1');
+    }
+  } catch (_) {}
+  renderEnvironmentSidebar();
+}
+window.toggleEnvRailCollapsed = toggleEnvRailCollapsed;
+
+function switchEnvironmentTarget(target) {
+  if (!target || target === activeRuntimeTarget) return;
+  activeRuntimeTarget = target;
+  activePluginId = null;
+  document.body.classList.add('loading');
+  renderEnvironmentSidebar();
+  vscode.postMessage({
+    command: 'switchEnvironmentTarget',
+    target: target
+  });
+}
+window.switchEnvironmentTarget = switchEnvironmentTarget;
+
+function renderEnvironmentSidebar() {
+  const rail = document.getElementById('env-sidebar-rail');
+  const noteStrip = document.getElementById('env-context-note-strip');
+  const noteBadge = document.getElementById('env-context-note-badge');
+  const noteText = document.getElementById('env-context-note-text');
+
+  const isDsh = activeRuntimeTarget === 'dsh';
+
+  if (!isDesktopHost) {
+    if (rail) rail.style.display = 'none';
+    if (noteStrip) noteStrip.style.display = 'none';
+    document.body.classList.remove('has-env-rail');
+  } else {
+    document.body.classList.add('has-env-rail');
+    if (rail) {
+      rail.style.display = 'flex';
+      rail.classList.toggle('collapsed', Boolean(isEnvRailCollapsed));
+    }
+
+    const toggleBtn = document.getElementById('btn-env-rail-toggle');
+    if (toggleBtn) {
+      const tip = isEnvRailCollapsed
+        ? t('envExpandBtn', 'Развернуть панель сред')
+        : t('envCollapseBtn', 'Свернуть панель сред');
+      toggleBtn.setAttribute('aria-label', tip);
+      toggleBtn.setAttribute('data-rail-tip', tip);
+      toggleBtn.title = isEnvRailCollapsed ? '' : tip;
+    }
+
+    ['desktop', 'ide', 'dsh'].forEach((envKey) => {
+      const btn = document.getElementById('env-btn-' + envKey);
+      if (!btn) return;
+      const isAct = activeRuntimeTarget === envKey;
+      btn.classList.toggle('active', isAct);
+      btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    });
+
+    if (noteStrip && noteBadge && noteText) {
+      noteStrip.style.display = 'flex';
+      noteStrip.classList.toggle('is-dsh', isDsh);
+      if (isDsh) {
+        noteBadge.textContent = '🐋 ' + t('envTargetDsh', 'DeepSeek Harness');
+        noteText.textContent = t('envDshActiveBanner', 'Среда DSH: управление project-sets (sources.json, global.json, .dsh/sets.json). В открытых чатах DSH префикс-кэш защищён до /compact или рескана.');
+      } else if (activeRuntimeTarget === 'ide') {
+        noteBadge.textContent = '💻 ' + t('envTargetIde', 'IDE Antigravity');
+        noteText.textContent = t('envAgySharedNote', 'Подключённые библиотеки (plugins.json / skills.json) и проектные .agents/ общие для Antigravity 2.0 и IDE; встроенные плагины и config.json / plugin.json индивидуальны.');
+      } else {
+        noteBadge.textContent = '🪐 ' + t('envTargetDesktop', 'Antigravity 2.0');
+        noteText.textContent = t('envAgySharedNote', 'Подключённые библиотеки (plugins.json / skills.json) и проектные .agents/ общие для Antigravity 2.0 и IDE; встроенные плагины и config.json / plugin.json индивидуальны.');
+      }
+    }
+  }
+
+  // Adapt tabs & stat boxes for DSH (where Workflows & Hooks do not exist in project-sets)
+  const wfTab = document.getElementById('tab-btn-workflows');
+  const hkTab = document.getElementById('tab-btn-hooks');
+  if (wfTab) wfTab.style.display = isDsh ? 'none' : '';
+  if (hkTab) hkTab.style.display = isDsh ? 'none' : '';
+
+  const wfStatBox = document.getElementById('val-workflows')?.closest('.stat-box');
+  const hkStatBox = document.getElementById('val-hooks')?.closest('.stat-box');
+  if (wfStatBox) wfStatBox.style.display = isDsh ? 'none' : '';
+  if (hkStatBox) hkStatBox.style.display = isDsh ? 'none' : '';
+
+  const liveBtn = document.getElementById('btn-live-context-toolbar');
+  const softBtn = document.getElementById('btn-soft-apply-toolbar');
+  const projConnectBtn = document.getElementById('btn-connect-menu-project');
+  if (liveBtn) liveBtn.style.display = isDsh ? 'none' : 'inline-flex';
+  if (softBtn) softBtn.style.display = isDsh ? 'none' : 'inline-flex';
+  if (projConnectBtn) projConnectBtn.style.display = isDsh ? 'none' : '';
+
+  // DSH Default MCP mode selector & live DSH Plugin Host toolbar actions
+  const dshDefMcpWrap = document.getElementById('dsh-default-mcp-wrap');
+  const dshDefMcpSelect = document.getElementById('dsh-default-mcp-select');
+  if (dshDefMcpWrap) dshDefMcpWrap.style.display = isDsh ? 'inline-flex' : 'none';
+  if (isDsh && dshDefMcpSelect && dshStateInfo && dshStateInfo.defaultMcpMode) {
+    dshDefMcpSelect.value = dshStateInfo.defaultMcpMode;
+  }
+
+  const dshCreateMcpBtn = document.getElementById('btn-dsh-create-mcp');
+  const dshChatToolsBtn = document.getElementById('btn-dsh-chat-tools');
+  const dshPendingBadge = document.getElementById('dsh-pending-cache-badge');
+  const dshThemeBtn = document.getElementById('btn-dsh-theme-toggle');
+  const showLiveDshBtns = Boolean(isDsh && isDshPluginHost);
+  if (dshCreateMcpBtn) dshCreateMcpBtn.style.display = showLiveDshBtns ? 'inline-flex' : 'none';
+  if (dshChatToolsBtn) dshChatToolsBtn.style.display = showLiveDshBtns ? 'inline-flex' : 'none';
+  if (dshPendingBadge) {
+    const pendingCnt = (showLiveDshBtns && dshLiveSession && dshLiveSession.pendingChangesCount) ? Number(dshLiveSession.pendingChangesCount) : 0;
+    if (pendingCnt > 0) {
+      dshPendingBadge.style.display = 'inline-block';
+      dshPendingBadge.textContent = '⚡' + pendingCnt;
+    } else {
+      dshPendingBadge.style.display = 'none';
+    }
+  }
+  if (dshThemeBtn) {
+    dshThemeBtn.style.display = showLiveDshBtns ? 'inline-flex' : 'none';
+    if (showLiveDshBtns && typeof updateDshThemeButtonLabel === 'function') {
+      updateDshThemeButtonLabel();
+    }
+  }
+
+  // Adapt quick-open config button labels between Antigravity and DSH
+  const cfgBtn = document.getElementById('btn-open-config-json');
+  const plgBtn = document.getElementById('btn-open-plugins-json');
+  const sklBtn = document.getElementById('btn-open-skills-json');
+  const projPlgBtn = document.getElementById('btn-open-project-plugins-json');
+  const projSklBtn = document.getElementById('btn-open-project-skills-json');
+  if (cfgBtn) cfgBtn.textContent = isDsh ? '⚙️ global.json' : ('⚙️ ' + t('openConfigJson', 'config.json'));
+  if (plgBtn) plgBtn.textContent = isDsh ? '🔌 sources.json' : ('🔌 ' + t('openPluginsJson', 'plugins.json'));
+  if (sklBtn) sklBtn.style.display = isDsh ? 'none' : '';
+  if (projPlgBtn) projPlgBtn.textContent = isDsh ? '🔌 .dsh/sets.json' : ('🔌 ' + t('openPluginsJson', 'plugins.json'));
+  if (projSklBtn) projSklBtn.style.display = isDsh ? 'none' : '';
+
+  if (isDsh && (currentTab === 'workflows' || currentTab === 'hooks')) {
+    switchTab('active');
+  }
+}
+window.renderEnvironmentSidebar = renderEnvironmentSidebar;

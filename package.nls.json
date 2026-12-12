@@ -1,6 +1,6 @@
 {
-  "extension.displayName": "Antigravity Plugin & Skill Manager",
-  "extension.description": "Visual control panel for plugins, skills, and rules in Antigravity IDE. Toggle customizations in 1 click without digging through .gemini",
+  "extension.displayName": "Antigravity Skill & Plugin Manager",
+  "extension.description": "The complete Antigravity Skill & Plugin Manager. Visual control panel for AI skills, plugins, rules, and MCP servers in Antigravity IDE & Desktop. 1-click toggles, project overrides, and live context inspector.",
   "command.refresh": "Refresh Plugin List",
   "command.softApply": "Soft Apply / Restart Language Server",
   "command.selectStorage": "Select Storage Folder...",

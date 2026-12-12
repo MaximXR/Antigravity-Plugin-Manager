@@ -88,6 +88,18 @@ let customFoldersList = [];
 let activeProjectId = null;
 let multiRootTargetMode = 'primary'; // 'primary' | 'all' | 'specific'
 let multiRootSpecificFolder = null;
+let isDshPluginHost = Boolean(typeof window !== 'undefined' && window.IS_DSH_PLUGIN_HOST);
+let isDesktopHost = Boolean(!isDshPluginHost && typeof window !== 'undefined' && window.desktopApi);
+let activeRuntimeTarget = isDshPluginHost ? 'dsh' : (isDesktopHost ? 'desktop' : 'ide');
+let dshStateInfo = null;
+let dshLiveSession = null;
+let dshPanelTheme = (typeof window !== 'undefined' && window.DSH_PANEL_THEME) || 'dsh';
+let isEnvRailCollapsed = true;
+try {
+  if (typeof localStorage !== 'undefined' && localStorage.getItem('apm_env_rail_expanded') === '1') {
+    isEnvRailCollapsed = false;
+  }
+} catch (_) {}
 
 let currentTab = 'active';
 let activePluginId = null;

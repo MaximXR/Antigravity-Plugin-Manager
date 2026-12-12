@@ -1,5 +1,6 @@
 :root {
   color-scheme: dark;
+  --app-bg: var(--vscode-editor-background, #1e1e2e);
   --primary-gradient: linear-gradient(135deg, #6366f1, #a855f7);
   --success-gradient: linear-gradient(135deg, #10b981, #059669);
   --danger-gradient: linear-gradient(135deg, #ef4444, #dc2626);
@@ -29,13 +30,13 @@
 }
 
 html {
-  background-color: var(--vscode-editor-background, #1e1e2e);
+  background-color: var(--app-bg, var(--vscode-editor-background, #1e1e2e));
   color-scheme: dark;
 }
 
 body {
   font-family: 'Outfit', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-  background-color: var(--vscode-editor-background, #1e1e2e);
+  background-color: var(--app-bg, var(--vscode-editor-background, #1e1e2e));
   color: var(--text-main);
   margin: 0;
   padding: 16px;
@@ -1380,7 +1381,8 @@ h1 {
 .card-status-subrow {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
   margin-top: 2px;
   margin-bottom: 5px;
   min-height: 18px;
@@ -1788,6 +1790,59 @@ input:checked + .slider:before {
 .card-status-pill.inactive:hover {
   background: rgba(239, 68, 68, 0.22);
   border-color: rgba(239, 68, 68, 0.45);
+}
+
+.card-status-pill.warning {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.13);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  font-variant-numeric: tabular-nums;
+}
+
+.card-status-pill.warning:hover {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.card-status-pill.manual {
+  color: #a5b4fc;
+  background: rgba(99, 102, 241, 0.13);
+  border: 1px solid rgba(99, 102, 241, 0.32);
+  font-variant-numeric: tabular-nums;
+}
+
+.card-status-pill.manual:hover {
+  background: rgba(99, 102, 241, 0.22);
+  border-color: rgba(99, 102, 241, 0.5);
+}
+
+.card-status-pill.muted {
+  color: #94a3b8;
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  font-variant-numeric: tabular-nums;
+}
+
+.card-status-pill.muted:hover {
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.16);
+  border-color: rgba(148, 163, 184, 0.35);
+}
+
+.card-status-pill.aux-pill {
+  font-weight: 500;
+  padding: 2px 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.card-status-pill .status-dot.dot-warning {
+  background: #f59e0b;
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.6);
+}
+
+.card-status-pill .status-dot.dot-manual {
+  background: #818cf8;
+  box-shadow: 0 0 6px rgba(129, 140, 248, 0.5);
 }
 
 .card-status-pill .status-dot {
@@ -3061,4 +3116,587 @@ select option:focus {
   border-color: rgba(99, 102, 241, 0.4);
   color: #f1f5f9;
 }
+
+/* Engine verification card accent borders (Zero CLS: matches 3px border-left) */
+.glass-card.card-state-warning {
+  border-left: 3px solid #f59e0b;
+}
+
+.glass-card.card-state-manual {
+  border-left: 3px solid #6366f1;
+}
+
+/* SKILL.md In-File Marks Toggles (Zero CLS, cross-harness frontmatter flags) */
+.slash-cmd.slash-cmd-muted {
+  text-decoration: line-through;
+  opacity: 0.58;
+}
+
+.skill-file-marks-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 6px;
+  margin-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  font-size: 11px;
+}
+
+.skill-file-marks-label {
+  color: var(--text-muted, #94a3b8);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.skill-mark-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+  color: #cbd5e1;
+  transition: color 0.15s ease;
+}
+
+.skill-mark-toggle:hover {
+  color: #f8fafc;
+}
+
+.skill-mark-toggle input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.skill-mark-track {
+  position: relative;
+  display: inline-block;
+  width: 26px;
+  height: 14px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  flex-shrink: 0;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.skill-mark-track::after {
+  content: '';
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #94a3b8;
+  transition: transform 0.18s ease, background-color 0.18s ease;
+}
+
+.skill-mark-toggle input:checked + .skill-mark-track {
+  background: rgba(16, 185, 129, 0.35);
+  border-color: rgba(16, 185, 129, 0.65);
+}
+
+.skill-mark-toggle input:checked + .skill-mark-track::after {
+  transform: translateX(12px);
+  background: #34d399;
+}
+
+.skill-mark-toggle input:focus-visible + .skill-mark-track {
+  outline: 1.5px solid #818cf8;
+  outline-offset: 2px;
+}
+
+.skill-mark-text {
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* ============================================================================
+   Desktop Multi-Environment Left Sidebar Rail (Zero CLS & Delayed Tooltips)
+   ============================================================================ */
+body.has-env-rail {
+  padding: 0;
+}
+
+.app-shell {
+  display: flex;
+  align-items: stretch;
+  min-height: 100vh;
+  width: 100%;
+}
+
+body.has-env-rail .container {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 16px;
+}
+
+.env-sidebar-rail {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  box-sizing: border-box;
+  width: 214px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 12px 8px;
+  background: #161622;
+  border-right: 1px solid rgba(255, 255, 255, 0.07);
+  z-index: 120;
+  transition: width 0.18s cubic-bezier(0.4, 0, 0.2, 1);
+  user-select: none;
+}
+
+.env-sidebar-rail.collapsed {
+  width: 56px;
+}
+
+.env-rail-top {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.env-rail-brand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+  padding: 0 4px;
+}
+
+.env-sidebar-rail.collapsed .env-rail-brand-row {
+  justify-content: center;
+  padding: 0;
+}
+
+.env-rail-header-text {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted, #94a3b8);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.env-sidebar-rail.collapsed .env-rail-header-text {
+  display: none;
+}
+
+.env-rail-toggle-btn {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.03);
+  color: #94a3b8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.env-rail-toggle-btn:hover,
+.env-rail-toggle-btn:focus-visible {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #f8fafc;
+  outline: none;
+}
+
+.env-rail-chevron-svg {
+  transition: transform 0.18s ease;
+}
+
+.env-sidebar-rail:not(.collapsed) .env-rail-chevron-svg {
+  transform: rotate(180deg);
+}
+
+.env-rail-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.env-rail-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 42px;
+  padding: 6px 8px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #94a3b8;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.env-sidebar-rail.collapsed .env-rail-item {
+  justify-content: center;
+  padding: 6px 0;
+}
+
+.env-rail-item:hover,
+.env-rail-item:focus-visible {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.09);
+  color: #e2e8f0;
+  outline: none;
+}
+
+.env-rail-item.active {
+  background: rgba(99, 102, 241, 0.16);
+  border-color: rgba(129, 140, 248, 0.36);
+  color: #f8fafc;
+}
+
+.env-rail-item.active[data-env="dsh"] {
+  background: rgba(16, 185, 129, 0.15);
+  border-color: rgba(52, 211, 153, 0.38);
+}
+
+.env-rail-item.active::before {
+  content: '';
+  position: absolute;
+  left: -5px;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 999px;
+  background: #818cf8;
+}
+
+.env-rail-item.active[data-env="dsh"]::before {
+  background: #34d399;
+}
+
+.env-rail-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.04);
+  color: #cbd5e1;
+}
+
+.env-rail-item.active .env-icon-agy2 {
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.35), rgba(168, 85, 247, 0.35));
+  color: #c7d2fe;
+}
+
+.env-rail-item.active .env-icon-ide {
+  background: rgba(56, 189, 248, 0.24);
+  color: #7dd3fc;
+}
+
+.env-rail-item.active .env-icon-dsh {
+  background: rgba(16, 185, 129, 0.26);
+  color: #6ee7b7;
+}
+
+.env-rail-item-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.env-sidebar-rail.collapsed .env-rail-item-body {
+  display: none;
+}
+
+.env-rail-item-title {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.env-rail-item-sub {
+  font-size: 10px;
+  color: var(--text-muted, #94a3b8);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Delayed Action Tooltips (350ms) strictly when rail is collapsed (z-index: 1000 Root Overlay) */
+.env-sidebar-rail.collapsed [data-rail-tip]::after {
+  content: attr(data-rail-tip);
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%);
+  background-color: #0f172a;
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 6px;
+  padding: 5px 9px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  z-index: 1000;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.14s ease 0ms, visibility 0.14s ease 0ms;
+}
+
+.env-sidebar-rail.collapsed [data-rail-tip]:hover::after,
+.env-sidebar-rail.collapsed [data-rail-tip]:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 350ms;
+}
+
+/* Active Environment Note Strip */
+.env-context-note-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+
+.env-context-note-strip.is-dsh {
+  background: rgba(16, 185, 129, 0.07);
+  border-color: rgba(52, 211, 153, 0.24);
+}
+
+.env-context-note-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  background: rgba(99, 102, 241, 0.22);
+  color: #c7d2fe;
+  border: 1px solid rgba(129, 140, 248, 0.35);
+}
+
+.env-context-note-strip.is-dsh .env-context-note-badge {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+  border-color: rgba(52, 211, 153, 0.38);
+}
+
+.env-context-note-text {
+  font-size: 11px;
+  color: var(--text-muted, #94a3b8);
+  line-height: 1.35;
+}
+
+/* DSH MCP Context Mode Row inside Plugin/Set Cards */
+.dsh-mcp-mode-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 6px;
+  margin-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  font-size: 11px;
+}
+
+.dsh-mcp-mode-label {
+  font-size: 10.5px;
+  color: var(--text-muted, #94a3b8);
+  white-space: nowrap;
+}
+
+.dsh-mcp-mode-select {
+  background-color: #181825;
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-family: inherit;
+  height: 23px;
+  cursor: pointer;
+}
+
+.dsh-mcp-mode-select option {
+  background-color: #181825;
+  color: #f8fafc;
+}
+
+.dsh-mcp-save-file-btn {
+  background: rgba(255, 255, 255, 0.05);
+  color: #cbd5e1;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  height: 23px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.dsh-mcp-save-file-btn:hover {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(52, 211, 153, 0.4);
+  color: #f8fafc;
+}
+
+.repo-chip-dsh-newstatus {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #cbd5e1;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.repo-chip-dsh-newstatus.is-on {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(52, 211, 153, 0.4);
+  color: #6ee7b7;
+}
+
+.repo-chip-dsh-newstatus:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+/* DSH Toolbar Controls & Zero-CLS Theme Toggle */
+.dsh-default-mcp-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.dsh-default-mcp-label {
+  white-space: nowrap;
+  font-size: 10.5px;
+}
+
+.dsh-theme-toggle-btn {
+  min-width: 132px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Live DSH Adaptive Theme (`html[data-dsh-theme="dsh"]`) ── */
+html[data-dsh-theme="dsh"] {
+  --app-bg: var(--dsh-bg-base, #14151a);
+  --bg-glass: var(--dsh-bg-layer-1, #1c1e26);
+  --border-glass: var(--dsh-border-l2, rgba(255, 255, 255, 0.1));
+  --text-main: var(--dsh-label-primary, #f1f5f9);
+  --text-muted: var(--dsh-label-secondary, #94a3b8);
+  background-color: var(--app-bg);
+}
+
+html[data-dsh-theme="dsh"] body {
+  background-color: var(--app-bg);
+  color: var(--text-main);
+}
+
+html[data-dsh-theme="dsh"] .sticky-nav-header {
+  background: var(--dsh-bg-base, #14151a) !important;
+  border-color: var(--dsh-border-l2, rgba(255, 255, 255, 0.1)) !important;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+}
+
+html[data-dsh-theme="dsh"] .glass-card {
+  background: var(--dsh-bg-layer-1, #1c1e26);
+  border-color: var(--dsh-border-l2, rgba(255, 255, 255, 0.1));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+html[data-dsh-theme="dsh"] .glass-card:hover {
+  background: var(--dsh-bg-layer-1, #1c1e26);
+  border-color: var(--dsh-brand-primary, rgba(99, 102, 241, 0.45));
+}
+
+html[data-dsh-theme="dsh"] .config-scope-block,
+html[data-dsh-theme="dsh"] .config-subrows,
+html[data-dsh-theme="dsh"] .search-box,
+html[data-dsh-theme="dsh"] .btn-secondary,
+html[data-dsh-theme="dsh"] .project-selector-select,
+html[data-dsh-theme="dsh"] .lang-selector-select,
+html[data-dsh-theme="dsh"] .dsh-mcp-mode-select {
+  background-color: var(--dsh-bg-layer-2, #242731) !important;
+  color: var(--text-main) !important;
+  border-color: var(--dsh-border-l2, rgba(255, 255, 255, 0.12)) !important;
+}
+
+html[data-dsh-theme="dsh"] select option,
+html[data-dsh-theme="dsh"] select optgroup {
+  background-color: var(--dsh-bg-layer-2, #242731) !important;
+  color: var(--text-main) !important;
+}
+
+html[data-dsh-theme="dsh"] .modal-content,
+html[data-dsh-theme="dsh"] .connect-dropdown-menu {
+  background-color: var(--dsh-bg-layer-1, #1c1e26) !important;
+  color: var(--text-main) !important;
+  border-color: var(--dsh-border-l2, rgba(255, 255, 255, 0.14)) !important;
+}
+
+/* Light-mode adjustments when DSH itself is switched to Light theme */
+html[data-dsh-theme="dsh"][data-dsh-light="1"] {
+  color-scheme: light;
+}
+
+html[data-dsh-theme="dsh"][data-dsh-light="1"] .tab-btn {
+  color: var(--text-muted);
+}
+
+html[data-dsh-theme="dsh"][data-dsh-light="1"] .tab-btn.active {
+  color: #ffffff;
+}
+
+html[data-dsh-theme="dsh"][data-dsh-light="1"] .plugin-name,
+html[data-dsh-theme="dsh"][data-dsh-light="1"] .list-title,
+html[data-dsh-theme="dsh"][data-dsh-light="1"] .stat-value,
+html[data-dsh-theme="dsh"][data-dsh-light="1"] .repo-chip-name {
+  color: var(--text-main) !important;
+}
+
+html[data-dsh-theme="dsh"][data-dsh-light="1"] .slash-cmd,
+html[data-dsh-theme="dsh"][data-dsh-light="1"] .repo-chip,
+html[data-dsh-theme="dsh"][data-dsh-light="1"] .card-action-btn {
+  background-color: var(--dsh-bg-layer-2, #f1f5f9) !important;
+  color: var(--text-main) !important;
+  border-color: var(--dsh-border-l2, #cbd5e1) !important;
+}
+
+
+
 

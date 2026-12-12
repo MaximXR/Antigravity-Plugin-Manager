@@ -1,6 +1,6 @@
 {
-  "extension.displayName": "Antigravity Plugin & Skill Manager",
-  "extension.description": "Графическая панель управления плагинами, навыками и правилами в Antigravity IDE. Включение и выключение в 1 клик без ручного копания в .gemini",
+  "extension.displayName": "Antigravity Skill & Plugin Manager",
+  "extension.description": "Полноценный менеджер навыков и плагинов для Antigravity. Графическая панель управления AI-навыками, плагинами, правилами и MCP-серверами в Antigravity IDE и Desktop. Переключение в 1 клик и инспектор контекста.",
   "command.refresh": "Обновить список плагинов",
   "command.softApply": "Мягко применить / Перезапустить Language Server",
   "command.selectStorage": "Выбрать папку хранилища...",
