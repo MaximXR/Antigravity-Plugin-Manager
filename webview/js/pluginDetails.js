@@ -154,8 +154,15 @@ function renderPluginDetailsView() {
   const pluginDisplayName = plugin.displayName || plugin.name || plugin.id;
   const rawId = plugin.rawId || plugin.name || plugin.id;
   const isBuiltinPlugin = Boolean(plugin.isBuiltin || plugin.source === 'builtin');
-  if (isBuiltinPlugin && activeEditingField) {
+  const isDshRO = typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode();
+  const isReadOnlyPlugin = isBuiltinPlugin || isDshRO;
+  if (isReadOnlyPlugin && activeEditingField) {
     activeEditingField = null;
+  }
+
+  const noteStrip = document.getElementById('env-context-note-strip');
+  if (noteStrip && isDesktopHost) {
+    noteStrip.style.display = isDshRO ? 'flex' : 'none';
   }
 
   // Unified Header elements update
@@ -171,13 +178,13 @@ function renderPluginDetailsView() {
   if (btnGrouping) btnGrouping.style.display = 'none';
 
   const btnCreateModal = document.getElementById('btn-open-create-modal');
-  if (btnCreateModal) btnCreateModal.style.display = isBuiltinPlugin ? 'none' : 'inline-flex';
+  if (btnCreateModal) btnCreateModal.style.display = isReadOnlyPlugin ? 'none' : 'inline-flex';
   const detailCreateSkillBtn = document.getElementById('detail-btn-create-skill');
-  if (detailCreateSkillBtn) detailCreateSkillBtn.style.display = isBuiltinPlugin ? 'none' : 'flex';
+  if (detailCreateSkillBtn) detailCreateSkillBtn.style.display = isReadOnlyPlugin ? 'none' : 'flex';
 
-  // Hide inline-edit pencils for read-only built-in plugins
+  // Hide inline-edit pencils for read-only built-in or Desktop DSH plugins
   document.querySelectorAll('#plugin-hero-card .edit-icon-btn').forEach((btn) => {
-    btn.style.display = isBuiltinPlugin ? 'none' : '';
+    btn.style.display = isReadOnlyPlugin ? 'none' : '';
   });
 
   const btnCreateLabel = document.getElementById('btn-create-label');
@@ -258,7 +265,7 @@ function renderPluginDetailsView() {
     } else {
       heroAuthorContainer.style.display = 'none';
       if (heroAddAuthorBtn) {
-        heroAddAuthorBtn.style.display = isBuiltinPlugin ? 'none' : 'inline-flex';
+        heroAddAuthorBtn.style.display = isReadOnlyPlugin ? 'none' : 'inline-flex';
         heroAddAuthorBtn.onclick = (e) => {
           e.stopPropagation();
           startFieldEdit('author');
@@ -317,7 +324,7 @@ function renderPluginDetailsView() {
   } else {
     if (heroRepoContainer) heroRepoContainer.style.display = 'none';
     if (heroAddRepoBtn) {
-      heroAddRepoBtn.style.display = isBuiltinPlugin ? 'none' : 'inline-flex';
+      heroAddRepoBtn.style.display = isReadOnlyPlugin ? 'none' : 'inline-flex';
       heroAddRepoBtn.onclick = (e) => {
         e.stopPropagation();
         startFieldEdit('repository');
@@ -369,9 +376,9 @@ function renderPluginDetailsView() {
   const heroSwitch = document.getElementById('hero-switch-container');
   const heroWsBadge = document.getElementById('hero-workspace-badge');
   const heroToggle = document.getElementById('hero-plugin-toggle');
-  if (plugin.isLocal || (isBuiltinPlugin && plugin.canToggleGlobal === false)) {
+  if (isDshRO || plugin.isLocal || (isBuiltinPlugin && plugin.canToggleGlobal === false)) {
     if (heroSwitch) heroSwitch.style.display = 'none';
-    if (heroWsBadge) heroWsBadge.style.display = plugin.isLocal ? 'block' : 'none';
+    if (heroWsBadge) heroWsBadge.style.display = (!isDshRO && plugin.isLocal) ? 'block' : 'none';
   } else {
     if (heroSwitch) heroSwitch.style.display = 'flex';
     if (heroWsBadge) heroWsBadge.style.display = 'none';
@@ -389,7 +396,7 @@ function renderPluginDetailsView() {
   const heroProjContainer = document.getElementById('hero-project-override-container');
   if (heroProjContainer) {
     const activeWs = getActiveWorkspaceRoot();
-    if (activeWs && !plugin.isLocal && !isBuiltinPlugin && plugin.physicalPath) {
+    if (!isReadOnlyPlugin && activeWs && !plugin.isLocal && plugin.physicalPath) {
       heroProjContainer.style.display = 'block';
       const overrideState = plugin.projectOverride || (plugin.projectActive === true ? 'enabled' : (plugin.projectActive === false ? 'disabled' : 'none'));
       const isAuto = overrideState === 'none';
@@ -414,7 +421,7 @@ function renderPluginDetailsView() {
   // Hero Update Container
   const heroUpdateBox = document.getElementById('hero-update-container');
   if (heroUpdateBox) {
-    const uInfo = updatesData && updatesData.updates ? updatesData.updates[plugin.id] : null;
+    const uInfo = (!isDshRO && updatesData && updatesData.updates) ? updatesData.updates[plugin.id] : null;
     if (uInfo && uInfo.hasUpdate) {
       heroUpdateBox.style.display = 'block';
       heroUpdateBox.innerHTML = `
@@ -455,14 +462,14 @@ function renderPluginDetailsView() {
   }
   const btnHeroMove = document.getElementById('btn-hero-move');
   if (btnHeroMove) {
-    btnHeroMove.style.display = (isBuiltinPlugin || plugin.isProtected) ? 'none' : 'inline-flex';
+    btnHeroMove.style.display = (isReadOnlyPlugin || plugin.isProtected) ? 'none' : 'inline-flex';
     btnHeroMove.onclick = () => {
       moveItem(plugin.id, 'plugin', null, plugin.isEnabled, plugin.isLocal, plugin.physicalPath);
     };
   }
   const btnHeroDelete = document.getElementById('btn-hero-delete');
   if (btnHeroDelete) {
-    btnHeroDelete.style.display = (isBuiltinPlugin || plugin.isProtected) ? 'none' : 'inline-flex';
+    btnHeroDelete.style.display = (isReadOnlyPlugin || plugin.isProtected) ? 'none' : 'inline-flex';
     btnHeroDelete.onclick = () => {
       deleteItem('plugin', plugin.id, plugin.displayName, plugin.physicalPath);
     };
@@ -562,18 +569,20 @@ function renderPluginDetailsView() {
                 <span class="card-badge-status">${t('tabPlugins', 'Plugin')}</span>
               </div>
               <div class="card-actions-bottom">
-                <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveItem('${s.id}', 'skill', '${plugin.id}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(s.physicalPath)}')">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <polyline points="17 8 21 12 17 16"></polyline>
-                    <line x1="3" y1="12" x2="21" y2="12"></line>
-                  </svg>
-                </button>
-                <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteItem('skill', '${s.id}', '${escapeQuotes(s.displayName)}', '${escapeQuotes(s.physicalPath)}')">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
-                    <polyline points="3 6 5 6 21 6"></polyline>
-                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                  </svg>
-                </button>
+                ${!isReadOnlyPlugin ? `
+                  <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveItem('${s.id}', 'skill', '${plugin.id}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(s.physicalPath)}')">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <polyline points="17 8 21 12 17 16"></polyline>
+                      <line x1="3" y1="12" x2="21" y2="12"></line>
+                    </svg>
+                  </button>
+                  <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteItem('skill', '${s.id}', '${escapeQuotes(s.displayName)}', '${escapeQuotes(s.physicalPath)}')">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
+                      <polyline points="3 6 5 6 21 6"></polyline>
+                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                    </svg>
+                  </button>
+                ` : ''}
               </div>
             </div>
           </div>
@@ -694,18 +703,20 @@ function renderPluginDetailsView() {
               <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
             </svg>
           </button>
-          <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveItem('${r.id}', 'rule', '${plugin.id}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(r.physicalPath)}')">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polyline points="17 8 21 12 17 16"></polyline>
-              <line x1="3" y1="12" x2="21" y2="12"></line>
-            </svg>
-          </button>
-          <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteItem('rule', '${r.id}', '${escapeQuotes(r.displayName || r.id)}', '${escapeQuotes(r.physicalPath)}')">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
-              <polyline points="3 6 5 6 21 6"></polyline>
-              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-            </svg>
-          </button>
+          ${!isReadOnlyPlugin ? `
+            <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveItem('${r.id}', 'rule', '${plugin.id}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(r.physicalPath)}')">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="17 8 21 12 17 16"></polyline>
+                <line x1="3" y1="12" x2="21" y2="12"></line>
+              </svg>
+            </button>
+            <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteItem('rule', '${r.id}', '${escapeQuotes(r.displayName || r.id)}', '${escapeQuotes(r.physicalPath)}')">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
+                <polyline points="3 6 5 6 21 6"></polyline>
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+              </svg>
+            </button>
+          ` : ''}
         </div>
       </div>
     `}).join('');
@@ -827,18 +838,20 @@ function renderPluginDetailsView() {
                 <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
               </svg>
             </button>
-            <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveMcpServer('${escapeQuotes(m.name)}', '${escapeQuotes(m.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <polyline points="17 8 21 12 17 16"></polyline>
-                <line x1="3" y1="12" x2="21" y2="12"></line>
-              </svg>
-            </button>
-            <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteMcpServer('${escapeQuotes(m.name)}', '${escapeQuotes(m.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
-                <polyline points="3 6 5 6 21 6"></polyline>
-                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-              </svg>
-            </button>
+            ${!isReadOnlyPlugin ? `
+              <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveMcpServer('${escapeQuotes(m.name)}', '${escapeQuotes(m.physicalPath)}')">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polyline points="17 8 21 12 17 16"></polyline>
+                  <line x1="3" y1="12" x2="21" y2="12"></line>
+                </svg>
+              </button>
+              <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteMcpServer('${escapeQuotes(m.name)}', '${escapeQuotes(m.physicalPath)}')">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
+                  <polyline points="3 6 5 6 21 6"></polyline>
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                </svg>
+              </button>
+            ` : ''}
           </div>
         </div>
       `}).join('');
@@ -963,6 +976,7 @@ function renderPluginDetailsView() {
 window.renderPluginDetailsView = renderPluginDetailsView;
 
 function startFieldEdit(fieldName) {
+  if (typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode()) return;
   fieldName = normalizeFieldName(fieldName);
   const config = HERO_FIELDS[fieldName];
   if (!config) return;

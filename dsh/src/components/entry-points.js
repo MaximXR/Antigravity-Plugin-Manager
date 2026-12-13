@@ -185,7 +185,6 @@ function ProjectSetsSettingsCard({ ctx }) {
           UiStore.applyUiPrefs({
             ...payload.global.ui,
             panelTheme: payload.global.ui.panelTheme || 'dsh',
-            panelView: payload.global.ui.panelView || 'unified',
           });
         }
       })
@@ -284,18 +283,5 @@ function ProjectSetsSettingsCard({ ctx }) {
         onChange: ev => { void setChoiceKey('panelTheme', ev.target.value); },
       },
         h('option', { value: 'dsh' }, 'Авто — тема DSH'),
-        h('option', { value: 'native' }, 'Фирменная Dark'))),
-    h('div', { className: 'psx-settings-row', key: 'panelView' },
-      h('div', { style: { minWidth: 0, flex: 1 } },
-        h('div', { style: { fontSize: '13px', fontWeight: 500 } }, 'Режим интерфейса панели'),
-        h('div', { className: 'psx-desc' }, 'Единый расширенный интерфейс AI Plugin Manager (с открытием папок, перемещением, GitHub и редактором метаданных) или классический список.')),
-      h('select', {
-        className: 'psx-mode-select',
-        value: ui.panelView || 'unified',
-        disabled: busyKey === 'panelView',
-        'aria-label': 'Режим интерфейса панели',
-        onChange: ev => { void setChoiceKey('panelView', ev.target.value); },
-      },
-        h('option', { value: 'unified' }, 'Единый AI Plugin Manager'),
-        h('option', { value: 'classic' }, 'Классический список DSH'))));
+        h('option', { value: 'native' }, 'Фирменная Dark'))));
 }

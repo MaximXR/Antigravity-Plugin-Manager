@@ -166,7 +166,6 @@ export class ProjectSets {
       autoRebuild24h: typeof src.autoRebuild24h === 'boolean' ? src.autoRebuild24h : true,
     };
     if (src.panelTheme === 'native') out.panelTheme = 'native';
-    if (src.panelView === 'classic') out.panelView = 'classic';
     return out;
   }
 
@@ -200,9 +199,6 @@ export class ProjectSets {
     const panelTheme = incoming.panelTheme === 'native' || incoming.panelTheme === 'dsh'
       ? incoming.panelTheme
       : (prevUi.panelTheme === 'native' ? 'native' : 'dsh');
-    const panelView = incoming.panelView === 'classic' || incoming.panelView === 'unified'
-      ? incoming.panelView
-      : (prevUi.panelView === 'classic' ? 'classic' : 'unified');
     const nextUi = {
       showLiveIndicators: typeof incoming.showLiveIndicators === 'boolean' ? incoming.showLiveIndicators : prevUi.showLiveIndicators,
       showHeaderButton: typeof incoming.showHeaderButton === 'boolean' ? incoming.showHeaderButton : prevUi.showHeaderButton,
@@ -210,7 +206,6 @@ export class ProjectSets {
       showSidebarMenuItem: typeof incoming.showSidebarMenuItem === 'boolean' ? incoming.showSidebarMenuItem : prevUi.showSidebarMenuItem,
       autoRebuild24h: typeof incoming.autoRebuild24h === 'boolean' ? incoming.autoRebuild24h : prevUi.autoRebuild24h,
       ...(panelTheme === 'native' ? { panelTheme: 'native' } : {}),
-      ...(panelView === 'classic' ? { panelView: 'classic' } : {}),
     };
     const sparse = {};
     if (nextUi.showLiveIndicators !== true) sparse.showLiveIndicators = false;
@@ -219,7 +214,6 @@ export class ProjectSets {
     if (nextUi.showSidebarMenuItem !== true) sparse.showSidebarMenuItem = false;
     if (nextUi.autoRebuild24h !== true) sparse.autoRebuild24h = false;
     if (panelTheme === 'native') sparse.panelTheme = 'native';
-    if (panelView === 'classic') sparse.panelView = 'classic';
 
     current.version = SOURCES_VERSION;
     if (Object.keys(sparse).length > 0) current.ui = sparse;
@@ -234,7 +228,6 @@ export class ProjectSets {
       || verified.ui.showSidebarMenuItem !== nextUi.showSidebarMenuItem
       || verified.ui.autoRebuild24h !== nextUi.autoRebuild24h
       || (verified.ui.panelTheme ?? 'dsh') !== panelTheme
-      || (verified.ui.panelView ?? 'unified') !== panelView
     ) {
       throw new Error(`настройки интерфейса не сохранились в ${path}`);
     }

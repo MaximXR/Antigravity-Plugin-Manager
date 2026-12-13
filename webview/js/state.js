@@ -93,7 +93,13 @@ let isDesktopHost = Boolean(!isDshPluginHost && typeof window !== 'undefined' &&
 let activeRuntimeTarget = isDshPluginHost ? 'dsh' : (isDesktopHost ? 'desktop' : 'ide');
 let dshStateInfo = null;
 let dshLiveSession = null;
+let dshJustInstalledNotice = false;
 let dshPanelTheme = (typeof window !== 'undefined' && window.DSH_PANEL_THEME) || 'dsh';
+
+function isDshReadOnlyMode() {
+  return activeRuntimeTarget === 'dsh' && !isDshPluginHost;
+}
+window.isDshReadOnlyMode = isDshReadOnlyMode;
 let isEnvRailCollapsed = true;
 try {
   if (typeof localStorage !== 'undefined' && localStorage.getItem('apm_env_rail_expanded') === '1') {

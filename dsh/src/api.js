@@ -40,115 +40,6 @@ async function sendWebviewRpc(body, signal) {
   return payload;
 }
 
-async function writeEnabled(project, id, value, kind = 'set', scope = 'project') {
-  const enabled = value === 'default' ? null : (value === 'on' || value === true);
-  const body = { kind, scope, enabled, ...(kind === 'skill' ? { skill: id } : { setId: id }) };
-  if (scope === 'project') body.project = project;
-  const response = await fetch(`${API}/set-enabled`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const payload = await response.json();
-  if (!payload?.ok) throw new Error(payload?.error ?? `write failed (${response.status})`);
-  return payload;
-}
-
-async function writeSource(action, path, kind = 'store') {
-  const response = await fetch(`${API}/sources`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify({ action, path, kind }),
-  });
-  const payload = await response.json();
-  if (!payload?.ok) throw new Error(payload?.error ?? `sources failed (${response.status})`);
-  return payload;
-}
-
-async function writeMarks(name, patch) {
-  const body = { name };
-  if (typeof patch.model === 'boolean') body.model = patch.model;
-  if (typeof patch.user === 'boolean') body.user = patch.user;
-  const response = await fetch(`${API}/skill-marks`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const payload = await response.json();
-  if (!payload?.ok) throw new Error(payload?.error ?? `marks failed (${response.status})`);
-  return payload;
-}
-
-async function writeFolderStatus(path, value) {
-  const response = await fetch(`${API}/sources`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify({ action: 'status', path, value }),
-  });
-  const payload = await response.json();
-  if (!payload?.ok) throw new Error(payload?.error ?? `folder status failed (${response.status})`);
-  return payload;
-}
-
-async function restartMcpServer(server) {
-  const response = await fetch(`${API}/mcp-restart`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify({ server }),
-  });
-  const payload = await response.json();
-  if (!payload?.ok) throw new Error(payload?.error ?? `mcp-restart failed (${response.status})`);
-  return payload;
-}
-
-async function pickFolder() {
-  const response = await fetch(`${API}/pick`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json' },
-  });
-  const payload = await response.json();
-  if (!payload?.ok) throw new Error(payload?.error ?? 'папка не выбрана');
-  return typeof payload.path === 'string' ? payload.path : '';
-}
-
-function describeSource(payload, kind, picked) {
-  const row = (payload?.sources ?? []).find(item => item.kind === kind && samePath(item.path, picked));
-  const path = row?.path ?? picked;
-  const found = kind === 'skills'
-    ? (payload?.skills ?? []).filter(item => samePath(item.root, path)).length
-    : (payload?.sets ?? []).filter(item => samePath(item.store, path)).length;
-  if (found > 0) {
-    const what = kind === 'skills' ? 'навыков' : 'плагинов';
-    return `Папка подключена: ${path}. Найдено ${found} ${what} — переключатели ниже.`;
-  }
-  const inside = kind === 'skills'
-    ? 'подпапки с файлом SKILL.md'
-    : 'подпапки с plugin.json, .mcp.json, rules/ или skills/';
-  return `Папка подключена: ${path}, но внутри ничего не найдено. Для этого типа нужны ${inside}.`;
-}
-
-async function rescan() {
-  const response = await fetch(`${API}/rescan`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify({ force: true }),
-  });
-  const payload = await response.json();
-  if (!payload?.ok) throw new Error(payload?.error ?? `rescan failed (${response.status})`);
-  return payload;
-}
-
-async function writeMcpModeRequest(body) {
-  const response = await fetch(`${API}/mcp-mode`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const payload = await response.json();
-  if (!payload?.ok) throw new Error(payload?.error ?? `mcp-mode failed (${response.status})`);
-  return payload;
-}
-
 async function rebuildMcpCache(body = {}) {
   const response = await fetch(`${API}/rebuild-cache`, {
     method: 'POST',
@@ -194,7 +85,7 @@ async function writeUiPrefsRequest(patch) {
     body: JSON.stringify(patch ?? {}),
   });
   const payload = await response.json();
-  if (!payload?.ok) throw new Error(payload?.error ?? `ui-prefs failed (${response.status})`);
+  if (!payload?.ok) throw new Error(payload?.error ?? `ui-tools failed (${response.status})`);
   return payload;
 }
 

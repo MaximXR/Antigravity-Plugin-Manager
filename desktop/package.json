@@ -56,6 +56,24 @@
         ]
       }
     ],
+    "extraResources": [
+      {
+        "from": "../dsh",
+        "to": "dsh-plugin",
+        "filter": [
+          "package.json",
+          "cordis.patch.yml",
+          "index.js",
+          "client.js",
+          "icon.svg",
+          "pick-folder.ps1",
+          "README.md",
+          "locale/**/*",
+          "host/**/*",
+          "vendor/**/*"
+        ]
+      }
+    ],
     "win": {
       "target": [
         "zip"

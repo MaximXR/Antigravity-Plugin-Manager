@@ -15,8 +15,8 @@ window.__ModuleLoader__.load({
 
     /* ── src/constants.js ── */
     /**
-     * Constants, safe Cordis service accessors, junction-aware path helpers,
-     * and user-friendly error explanations for `@maximxr/dsh-project-sets`.
+     * Constants, safe Cordis service accessors, and session/workspace helpers
+     * for `@maximxr/dsh-project-sets`.
      */
     const PACKAGE_NAME = '@maximxr/dsh-project-sets';
     const PANEL_ID = 'project-sets';
@@ -30,22 +30,7 @@ window.__ModuleLoader__.load({
       showSidebarMenuItem: true,
       autoRebuild24h: true,
       panelTheme: 'dsh',
-      panelView: 'unified',
     });
-
-    const SKILL_LABELS = {
-      name: 'навык',
-      on: 'навык работает',
-      off: 'навык не работает',
-      kindWhy: 'так решает встроенное умолчание: навыки из подключённых папок включаются сами',
-    };
-
-    const SET_LABELS = {
-      name: 'набор',
-      on: 'набор подключён',
-      off: 'набор не подключён',
-      kindWhy: 'так решает встроенное умолчание: наборы включаются вручную',
-    };
 
     const PANEL_TITLES = {
       ru: 'Плагины проекта',
@@ -64,42 +49,6 @@ window.__ModuleLoader__.load({
       const n = Number(bytes) || 0;
       if (n < 1024) return `${n} Б`;
       return `${(n / 1024).toFixed(1)} КБ`;
-    }
-
-    function describeMcpModeVerdict(modeView) {
-      if (!modeView) {
-        return { label: 'итог: Кратко (умолч.)', tone: 'idle', title: 'Режим загрузки MCP-инструментов по умолчанию' };
-      }
-      const effName = MCP_MODE_NAMES[modeView.effective] ?? modeView.effective;
-      if (modeView.source === 'project') {
-        return {
-          label: `итог: ${effName} (проект)`,
-          tone: modeView.effective === 'eager' ? 'warn' : 'idle',
-          title: `Для этого проекта явно выбран режим «${effName}»`,
-        };
-      }
-      if (modeView.source === 'global') {
-        return {
-          label: `итог: ${effName} (глоб.)`,
-          tone: modeView.effective === 'eager' ? 'warn' : 'idle',
-          title: `Глобально для этого набора выбран режим «${effName}»`,
-        };
-      }
-      if (modeView.source === 'file') {
-        const toolsHint = Array.isArray(modeView.eagerTools) && modeView.eagerTools.length > 0
-          ? `: ${modeView.eagerTools.join(', ')}`
-          : '';
-        return {
-          label: `итог: ${effName} (файл)`,
-          tone: 'idle',
-          title: `Берётся из mcp_config.json самого плагина${toolsHint}`,
-        };
-      }
-      return {
-        label: `итог: ${effName} (умолч.)`,
-        tone: 'idle',
-        title: `В mcp_config.json режим не задан — используется глобальное умолчание «${effName}»`,
-      };
     }
 
     function service(ctx, name) {
@@ -136,20 +85,6 @@ window.__ModuleLoader__.load({
         return PANEL_TITLES.ru;
       } catch {
         return PANEL_TITLES.ru;
-      }
-    }
-
-    function formatSnapshotTime(ctx) {
-      let tag = 'ru-RU';
-      try {
-        const raw = String(service(ctx, 'locale')?.getSnapshot?.()?.locale ?? 'ru').toLowerCase();
-        if (raw.startsWith('zh')) tag = 'zh-CN';
-        else if (raw.startsWith('en')) tag = 'en-US';
-      } catch {}
-      try {
-        return new Date().toLocaleTimeString(tag);
-      } catch {
-        return '';
       }
     }
 
@@ -276,20 +211,6 @@ window.__ModuleLoader__.load({
       return normalizePathCompare(left) === normalizePathCompare(right);
     }
 
-    function projectMatches(item, candidatePath, activeSessionId) {
-      if (!item) return false;
-      if (candidatePath) {
-        if (samePath(item.path, candidatePath)) return true;
-        if (Array.isArray(item.rawPaths) && item.rawPaths.some(raw => samePath(raw, candidatePath))) {
-          return true;
-        }
-      }
-      if (activeSessionId && Array.isArray(item.sessionIds) && item.sessionIds.includes(activeSessionId)) {
-        return true;
-      }
-      return false;
-    }
-
     function workspacePathsKey(ctx) {
       try {
         const items = service(ctx, 'workspaces')?.list?.getSnapshot?.()?.items ?? [];
@@ -300,14 +221,6 @@ window.__ModuleLoader__.load({
       } catch {
         return '';
       }
-    }
-
-    function explain(text) {
-      const raw = typeof text === 'string' ? text : String(text ?? '');
-      if (/already in use|already registered in this scope/.test(raw)) {
-        return `${raw} — имя уже занято глобальным сервером или прежним подключением. Нажмите «Перечитать и переподключить», а если не помогло, закройте и снова откройте этот чат.`;
-      }
-      return raw;
     }
 
 
@@ -351,115 +264,6 @@ window.__ModuleLoader__.load({
       if (!payload?.ok && !Array.isArray(payload?.events)) {
         throw new Error(payload?.error ?? `rpc failed (${response.status})`);
       }
-      return payload;
-    }
-
-    async function writeEnabled(project, id, value, kind = 'set', scope = 'project') {
-      const enabled = value === 'default' ? null : (value === 'on' || value === true);
-      const body = { kind, scope, enabled, ...(kind === 'skill' ? { skill: id } : { setId: id }) };
-      if (scope === 'project') body.project = project;
-      const response = await fetch(`${API}/set-enabled`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify(body),
-      });
-      const payload = await response.json();
-      if (!payload?.ok) throw new Error(payload?.error ?? `write failed (${response.status})`);
-      return payload;
-    }
-
-    async function writeSource(action, path, kind = 'store') {
-      const response = await fetch(`${API}/sources`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ action, path, kind }),
-      });
-      const payload = await response.json();
-      if (!payload?.ok) throw new Error(payload?.error ?? `sources failed (${response.status})`);
-      return payload;
-    }
-
-    async function writeMarks(name, patch) {
-      const body = { name };
-      if (typeof patch.model === 'boolean') body.model = patch.model;
-      if (typeof patch.user === 'boolean') body.user = patch.user;
-      const response = await fetch(`${API}/skill-marks`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify(body),
-      });
-      const payload = await response.json();
-      if (!payload?.ok) throw new Error(payload?.error ?? `marks failed (${response.status})`);
-      return payload;
-    }
-
-    async function writeFolderStatus(path, value) {
-      const response = await fetch(`${API}/sources`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ action: 'status', path, value }),
-      });
-      const payload = await response.json();
-      if (!payload?.ok) throw new Error(payload?.error ?? `folder status failed (${response.status})`);
-      return payload;
-    }
-
-    async function restartMcpServer(server) {
-      const response = await fetch(`${API}/mcp-restart`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ server }),
-      });
-      const payload = await response.json();
-      if (!payload?.ok) throw new Error(payload?.error ?? `mcp-restart failed (${response.status})`);
-      return payload;
-    }
-
-    async function pickFolder() {
-      const response = await fetch(`${API}/pick`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-      });
-      const payload = await response.json();
-      if (!payload?.ok) throw new Error(payload?.error ?? 'папка не выбрана');
-      return typeof payload.path === 'string' ? payload.path : '';
-    }
-
-    function describeSource(payload, kind, picked) {
-      const row = (payload?.sources ?? []).find(item => item.kind === kind && samePath(item.path, picked));
-      const path = row?.path ?? picked;
-      const found = kind === 'skills'
-        ? (payload?.skills ?? []).filter(item => samePath(item.root, path)).length
-        : (payload?.sets ?? []).filter(item => samePath(item.store, path)).length;
-      if (found > 0) {
-        const what = kind === 'skills' ? 'навыков' : 'плагинов';
-        return `Папка подключена: ${path}. Найдено ${found} ${what} — переключатели ниже.`;
-      }
-      const inside = kind === 'skills'
-        ? 'подпапки с файлом SKILL.md'
-        : 'подпапки с plugin.json, .mcp.json, rules/ или skills/';
-      return `Папка подключена: ${path}, но внутри ничего не найдено. Для этого типа нужны ${inside}.`;
-    }
-
-    async function rescan() {
-      const response = await fetch(`${API}/rescan`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ force: true }),
-      });
-      const payload = await response.json();
-      if (!payload?.ok) throw new Error(payload?.error ?? `rescan failed (${response.status})`);
-      return payload;
-    }
-
-    async function writeMcpModeRequest(body) {
-      const response = await fetch(`${API}/mcp-mode`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify(body),
-      });
-      const payload = await response.json();
-      if (!payload?.ok) throw new Error(payload?.error ?? `mcp-mode failed (${response.status})`);
       return payload;
     }
 
@@ -508,7 +312,7 @@ window.__ModuleLoader__.load({
         body: JSON.stringify(patch ?? {}),
       });
       const payload = await response.json();
-      if (!payload?.ok) throw new Error(payload?.error ?? `ui-prefs failed (${response.status})`);
+      if (!payload?.ok) throw new Error(payload?.error ?? `ui-tools failed (${response.status})`);
       return payload;
     }
 
@@ -528,8 +332,9 @@ window.__ModuleLoader__.load({
     /**
      * Tokenized styles for `@maximxr/dsh-project-sets` (`.psx-*`).
      *
-     * Uses `--dsw-alias-*` theme tokens exclusively (zero `rgba()`, zero `[class*=]`,
-     * `--dsw-alias-border-l2` on cards for light & dark contrast).
+     * Covers the Unified Webview host shell, `ChatToolsModal`, `CreateMcpModal`,
+     * entry points (header/model-menu/sidebar), settings card, and toast layer.
+     * Uses `--dsw-alias-*` theme tokens exclusively (zero `rgba()`, zero `[class*=]`).
      */
     const STYLE = `
     .psx-unified-host { width:100%; height:100%; display:flex; flex-direction:column; overflow:hidden;
@@ -538,27 +343,6 @@ window.__ModuleLoader__.load({
     .psx-unified-iframe { width:100%; height:100%; flex:1 1 auto; border:0; display:block; background:transparent; }
     .psx-unified-loading { width:100%; height:100%; display:flex; align-items:center; justify-content:center;
       font-size:13px; color:var(--dsw-alias-label-secondary); background:var(--dsw-alias-bg-base); }
-    .psx-root { color-scheme:light dark; display:flex; flex-direction:column; align-items:center; gap:20px; height:100%; overflow:auto;
-      box-sizing:border-box; padding:0 clamp(24px,4vw,48px) 48px;
-      color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-base); }
-    .psx-root > .psx-content { width:100%; max-width:960px; }
-    .psx-root > .psx-head { width:calc(100% + 16px); max-width:976px; }
-    .psx-head { position:sticky; top:0; z-index:100; display:flex; flex-direction:column; gap:10px;
-      box-sizing:border-box; margin:0 -8px; padding:calc(20px + var(--dsh-frame-top-clearance,0px)) 8px 12px;
-      background:var(--dsw-alias-bg-base); border-bottom:1px solid var(--dsw-alias-border-l1); }
-    .psx-head-row { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; flex-wrap:wrap; }
-    .psx-head-main { display:flex; flex-direction:column; gap:4px; min-width:0; flex:1 1 360px; }
-    .psx-head-actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap; min-width:0; }
-    .psx-nav-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-    .psx-tabs { display:inline-flex; align-items:center; gap:4px; flex-wrap:wrap; }
-    .psx-tab { display:inline-flex; align-items:center; gap:6px; padding:5px 10px; border-radius:8px;
-      border:1px solid transparent; background:transparent; color:var(--dsw-alias-label-secondary);
-      font-size:12px; font-weight:500; cursor:pointer; transition:background .15s, color .15s, border-color .15s; }
-    .psx-tab:hover { background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); }
-    .psx-tab.active { background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary);
-      border-color:var(--dsw-alias-border-l2); font-weight:600; }
-    .psx-tab-count { font-size:10.5px; font-variant-numeric:tabular-nums; opacity:.75; }
-    .psx-nav-divider { width:1px; height:18px; background:var(--dsw-alias-border-l1); flex:0 0 auto; }
     .psx-filters { display:inline-flex; align-items:center; gap:3px; flex-wrap:wrap; }
     .psx-filter-btn { padding:4px 8px; border-radius:6px; border:1px solid transparent; background:transparent;
       color:var(--dsw-alias-label-secondary); font-size:11px; font-weight:500; cursor:pointer;
@@ -578,36 +362,24 @@ window.__ModuleLoader__.load({
       opacity:0; visibility:hidden; pointer-events:none; transition:opacity .12s, background .12s; }
     .psx-search-clear.visible { opacity:1; visibility:visible; pointer-events:auto; }
     .psx-search-clear:hover { background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); }
-    .psx-content { display:flex; flex-direction:column; gap:14px; }
-    .psx-title { font-size:20px; font-weight:500; margin:0; }
-    .psx-sub { color:var(--dsw-alias-label-secondary); font-size:13px; }
-    .psx-select { background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary);
-      border:1px solid var(--dsw-alias-border-l2); border-radius:8px; padding:6px 10px; font-size:13px;
-      flex:0 1 320px; min-width:0; max-width:46ch; }
-    .psx-select option { background-color:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); }
     .psx-btn { background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary);
       border:1px solid var(--dsw-alias-border-l2); border-radius:8px; padding:6px 12px; font-size:13px; cursor:pointer;
       flex:0 0 auto; transition:border-color .15s, background .15s; }
     .psx-btn:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-1)); }
     .psx-btn:disabled { opacity:.5; cursor:default; }
-    .psx-btn-rescan { min-width:214px; text-align:center; }
-    .psx-btn-add { min-width:118px; text-align:center; }
-    .psx-btn-restart { min-width:112px; text-align:center; }
-    .psx-folder-switch-text { display:inline-block; min-width:116px; }
+    .psx-btn-xs { padding:3px 9px; font-size:11px; border-radius:6px; }
     .psx-card { border:1px solid var(--dsw-alias-border-l2); border-radius:12px;
-      background:var(--dsw-alias-bg-layer-1); margin:0 -8px; }
+      background:var(--dsw-alias-bg-layer-1); }
     .psx-row { display:flex; gap:12px; align-items:flex-start; padding:12px 14px; border-top:1px solid var(--dsw-alias-border-l1); }
     .psx-row:first-child { border-top:none; }
     .psx-body { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; gap:5px; }
     .psx-name { font-size:13px; font-weight:600; }
     .psx-desc { font-size:12px; color:var(--dsw-alias-label-secondary); }
-    .psx-meta { display:flex; gap:6px; flex-wrap:wrap; }
     .psx-chip { font-size:11px; padding:2px 8px; border-radius:999px;
       background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); border:1px solid var(--dsw-alias-border-l1); }
     .psx-chip-ok { color:var(--dsw-alias-state-success-primary); }
     .psx-chip-warn { color:var(--dsw-alias-state-warn-primary); }
     .psx-chip-off { color:var(--dsw-alias-state-idle-primary); }
-    .psx-path { font-size:11px; color:var(--dsw-alias-label-secondary); word-break:break-all; opacity:.82; }
     .psx-note { font-size:12px; color:var(--dsw-alias-label-secondary); }
     .psx-error { font-size:12px; color:var(--dsw-alias-state-error-primary); }
     .psx-warn { font-size:12px; color:var(--dsw-alias-state-warn-primary); }
@@ -626,26 +398,7 @@ window.__ModuleLoader__.load({
     .psx-toast-close:hover { background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); }
     .psx-empty { padding:18px 16px; font-size:13px; color:var(--dsw-alias-label-secondary);
       display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
-    .psx-live { border:1px solid var(--dsw-alias-border-l2); border-radius:12px; padding:12px 14px;
-      background:var(--dsw-alias-bg-layer-2); display:flex; flex-direction:column; gap:6px; margin:0 -8px; }
-    .psx-pool-row { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;
-      padding-top:6px; border-top:1px solid var(--dsw-alias-border-l1); }
-    .psx-pool-info { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:12px; font-variant-numeric:tabular-nums; }
-    .psx-btn-xs { padding:3px 9px; font-size:11px; border-radius:6px; }
-    .psx-marks-label { font-size:12px; color:var(--dsw-alias-label-secondary); }
-
-    .psx-item { display:flex; flex-direction:column; gap:10px; padding:12px 14px 12px 13px;
-      border:1px solid var(--dsw-alias-border-l2); border-left:3px solid transparent;
-      border-radius:12px; background:var(--dsw-alias-bg-layer-1); margin:0 -8px; }
-    .psx-item-tone-on { border-left-color:var(--dsw-alias-state-success-primary); }
-    .psx-item-tone-warn { border-left-color:var(--dsw-alias-state-warn-primary); }
-    .psx-item-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; }
-    .psx-item-main { display:flex; flex-direction:column; gap:5px; min-width:0; flex:1 1 320px; }
     .psx-title-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-    .psx-index { font-size:11px; font-variant-numeric:tabular-nums; color:var(--dsw-alias-label-secondary); opacity:.7; min-width:20px; }
-    .psx-slash { font-size:11.5px; font-weight:700; padding:2px 7px; border-radius:6px;
-      background:var(--dsw-alias-bg-layer-2); border:1px solid var(--dsw-alias-border-l1); }
-    .psx-item-controls { display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
     .psx-pill { display:inline-flex; align-items:center; gap:5px; font-size:10px; font-weight:600;
       padding:2px 7px; border-radius:12px; cursor:help; white-space:nowrap;
       background:var(--dsw-alias-bg-layer-2); border:1px solid currentColor; }
@@ -664,45 +417,13 @@ window.__ModuleLoader__.load({
     .psx-switch input:checked + .psx-track::before { transform:translateX(16px); background:var(--dsw-alias-switch-thumb, #ffffff); }
     .psx-switch input:focus-visible + .psx-track { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px; }
     .psx-switch input:disabled + .psx-track { opacity:.45; }
-    .psx-off .psx-item-controls .psx-switch { opacity:.55; }
-    .psx-off .psx-item-controls:hover .psx-switch { opacity:.9; }
-    .psx-off .psx-item-controls .psx-switch input:checked + .psx-track { background:var(--dsw-alias-bg-layer-2); border-color:var(--dsw-alias-state-success-primary); }
-    .psx-off .psx-item-controls .psx-switch input:checked + .psx-track::before { background:var(--dsw-alias-label-secondary); }
-    .psx-seg { display:inline-flex; align-items:center; gap:6px; background:var(--dsw-specific-selector, var(--dsw-alias-bg-layer-2));
-      border:1px solid var(--dsw-alias-border-l2); border-radius:8px; padding:2px 5px; }
-    .psx-seg-label { font-size:9.5px; font-weight:600; text-transform:uppercase; letter-spacing:.3px;
-      color:var(--dsw-alias-label-secondary); }
-    .psx-seg-group { display:inline-flex; gap:2px; }
-    .psx-seg-btn { background:transparent; border:1px solid transparent; border-radius:5px; padding:2px 7px;
-      font-size:10px; font-weight:500; line-height:1.3; color:var(--dsw-alias-label-secondary); cursor:pointer;
-      white-space:nowrap; }
-    .psx-seg-btn:hover { background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); }
-    .psx-seg-btn:disabled { opacity:.45; cursor:default; }
-    .psx-seg-btn.active { background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary);
-      border-color:var(--dsw-alias-border-l2); font-weight:600; }
-    .psx-seg-btn.seg-on.active { color:var(--dsw-alias-state-success-primary); border-color:currentColor; }
-    .psx-seg-btn.seg-off.active { color:var(--dsw-alias-state-error-primary); border-color:currentColor; }
-    .psx-marks-row { display:flex; align-items:center; gap:12px; flex-wrap:wrap;
-      border-top:1px solid var(--dsw-alias-border-l1); padding-top:9px; }
-    .psx-reach { margin-left:auto; font-size:10.5px; font-weight:600; padding:2px 8px;
-      border-radius:12px; white-space:nowrap; background:var(--dsw-alias-bg-layer-2);
-      border:1px solid currentColor; cursor:help; }
-    .psx-reach-warn { color:var(--dsw-alias-state-warn-primary); }
-    .psx-reach-off { color:var(--dsw-alias-state-error-primary); }
-    .psx-reach-idle { color:var(--dsw-alias-label-secondary); border-color:transparent; background:transparent; padding:2px 0; font-weight:500; cursor:default; }
-    .psx-slash-off { opacity:.5; text-decoration:line-through; }
-
     .psx-section { display:flex; flex-direction:column; gap:14px; }
-    .psx-section-head { display:flex; flex-direction:column; align-items:flex-start; gap:6px; padding:0 2px; }
-
     .psx-mode-select { background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary);
       border:1px solid var(--dsw-alias-border-l2); border-radius:6px; padding:2px 7px; font-size:11px; outline:none; }
     .psx-mode-select option { background-color:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); }
-    .psx-default-mode-bar { display:inline-flex; align-items:center; gap:6px; font-size:11px; color:var(--dsw-alias-label-secondary); }
     .psx-btn-rebuild { min-width:208px; text-align:center; font-variant-numeric:tabular-nums; }
     .psx-btn-probe { min-width:168px; text-align:center; }
     .psx-btn-refresh-tools { min-width:124px; text-align:center; }
-    .psx-btn-save-file { min-width:86px; text-align:center; }
 
     .psx-kpi-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px; padding:12px 14px;
       border-top:1px solid var(--dsw-alias-border-l1); font-variant-numeric:tabular-nums; }
@@ -743,7 +464,7 @@ window.__ModuleLoader__.load({
     .psx-group-meta { font-size:11.5px; font-weight:600; color:var(--dsw-alias-label-secondary); white-space:nowrap; }
     .psx-group-desc { font-size:11.5px; line-height:1.35; color:var(--dsw-alias-label-secondary); }
 
-    .psx-zone-divider { display:flex; align-items:center; gap:12px; margin:18px -8px 6px; padding:6px 4px; }
+    .psx-zone-divider { display:flex; align-items:center; gap:12px; margin:14px 0 4px; padding:6px 4px; }
     .psx-zone-line { flex:1 1 auto; height:2px; background:var(--dsw-alias-border-l2); border-radius:2px; }
     .psx-zone-label { font-size:10.5px; font-weight:700; letter-spacing:.06em; text-transform:uppercase;
       color:var(--dsw-alias-label-secondary); white-space:nowrap; }
@@ -872,9 +593,6 @@ window.__ModuleLoader__.load({
           panelTheme: src.panelTheme === 'native' || src.panelTheme === 'dsh'
             ? src.panelTheme
             : (fallback.panelTheme === 'native' ? 'native' : 'dsh'),
-          panelView: src.panelView === 'classic' || src.panelView === 'unified'
-            ? src.panelView
-            : (fallback.panelView === 'classic' ? 'classic' : 'unified'),
         };
       }
 
@@ -884,8 +602,7 @@ window.__ModuleLoader__.load({
           && a.showModelMenuOption === b.showModelMenuOption
           && a.showSidebarMenuItem === b.showSidebarMenuItem
           && a.autoRebuild24h === b.autoRebuild24h
-          && a.panelTheme === b.panelTheme
-          && a.panelView === b.panelView;
+          && a.panelTheme === b.panelTheme;
       }
 
       function sameBadge(a, b) {
@@ -922,7 +639,6 @@ window.__ModuleLoader__.load({
           if (prefs.showSidebarMenuItem !== DEFAULT_UI_PREFS.showSidebarMenuItem) sparse.showSidebarMenuItem = prefs.showSidebarMenuItem;
           if (prefs.autoRebuild24h !== DEFAULT_UI_PREFS.autoRebuild24h) sparse.autoRebuild24h = prefs.autoRebuild24h;
           if (prefs.panelTheme !== DEFAULT_UI_PREFS.panelTheme) sparse.panelTheme = prefs.panelTheme;
-          if (prefs.panelView !== DEFAULT_UI_PREFS.panelView) sparse.panelView = prefs.panelView;
           if (Object.keys(sparse).length === 0) localStorage.removeItem(UI_PREFS_LS_KEY);
           else localStorage.setItem(UI_PREFS_LS_KEY, JSON.stringify(sparse));
         } catch {}
@@ -1022,7 +738,7 @@ window.__ModuleLoader__.load({
         const optimistic = normalizeUiPrefs(patch, uiPrefs);
         applyUiPrefs(optimistic);
         const payload = await writeUiPrefsRequest(optimistic);
-        if (payload?.ui) applyUiPrefs({ ...payload.ui, panelTheme: payload.ui.panelTheme || 'dsh', panelView: payload.ui.panelView || 'unified' });
+        if (payload?.ui) applyUiPrefs({ ...payload.ui, panelTheme: payload.ui.panelTheme || 'dsh' });
         return payload;
       }
 
@@ -1109,148 +825,8 @@ window.__ModuleLoader__.load({
 
     /* ── src/components/controls.js ── */
     /**
-     * Shared UI controls, error boundary, sidebar icon, and status/channel verdicts
-     * for `@maximxr/dsh-project-sets`.
+     * Error boundary and sidebar icon for `@maximxr/dsh-project-sets`.
      */
-    function statusOf(view, labels, problem) {
-      if (problem !== undefined) {
-        return { ready: false, tone: 'off', on: false, label: 'Не загрузится', title: problem };
-      }
-      if (view === undefined) {
-        return {
-          ready: false,
-          tone: 'idle',
-          on: false,
-          label: 'нет данных от хоста',
-          title: 'Хост-половина старее панели: перезапустите DSH, чтобы переключатели показывали состояние.',
-        };
-      }
-      if (view.project === true) {
-        return { ready: true, tone: 'on', on: true, label: 'Вкл (проект)', title: `${labels.on} — включён на уровне проекта` };
-      }
-      if (view.project === false) {
-        return { ready: true, tone: 'off', on: false, label: 'Выкл (проект)', title: `${labels.off} — выключен на уровне проекта` };
-      }
-      if (view.global !== undefined) {
-        return view.global
-          ? { ready: true, tone: 'on', on: true, label: 'Включён (глобально)', title: `${labels.on} — включён глобально` }
-          : { ready: true, tone: 'off', on: false, label: 'Отключён (глобально)', title: `${labels.off} — выключен глобально` };
-      }
-      if (view.baseSource === 'file') {
-        return {
-          ready: true,
-          tone: 'off',
-          on: false,
-          label: 'Отключён (файлом)',
-          title: `${labels.off} — в plugin.json стоит disabled: true, элемент отключает сам себя; переключатель может его включить`,
-        };
-      }
-      const why = view.baseSource === 'folder' ? 'так решает режим этой папки' : labels.kindWhy;
-      return view.effective
-        ? { ready: true, tone: 'on', on: true, label: 'Включён (по умолчанию)', title: `${labels.on} — ${why}` }
-        : { ready: true, tone: 'off', on: false, label: 'Отключён (по умолчанию)', title: `${labels.off} — ${why}` };
-    }
-
-    function channelVerdict(row) {
-      const model = row.modelInvocable !== false;
-      const human = row.userInvocable !== false;
-      const channels = (model ? 1 : 0) + (human ? 1 : 0);
-      if (channels === 2) {
-        return {
-          channels,
-          tone: 'idle',
-          label: 'итог: модель + /',
-          title: 'Навык видят и модель (каталог и инструмент skill), и человек (/имя)',
-        };
-      }
-      if (channels === 1) {
-        return model
-          ? {
-              channels,
-              tone: 'warn',
-              label: 'итог: только модель',
-              title: 'В файле user-invocable: false — человек уже не вызовет навык через /имя',
-            }
-          : {
-              channels,
-              tone: 'warn',
-              label: 'итог: только /',
-              title: 'В файле disable-model-invocation — модель не увидит навык в каталоге, остаётся ручной /вызов',
-            };
-      }
-      return {
-        channels,
-        tone: 'off',
-        label: 'итог: никому',
-        title: 'В файле обе метки: модель не видит навык, и /имя не работает. Это касается и других программ (IDE), а не только DSH.',
-      };
-    }
-
-    const FolderStatusSwitch = memo(function FolderStatusSwitch({ row, busy, onChange }) {
-      const chosen = row.newStatus !== undefined;
-      const on = chosen
-        ? row.newStatus === true
-        : (typeof row.effectiveNewStatus === 'boolean' ? row.effectiveNewStatus : row.kind === 'skills');
-      const kindHint = row.kind === 'skills'
-        ? 'для папок со скиллами по умолчанию — включённым'
-        : 'для папок с плагинами по умолчанию — выключенным';
-      return h('label', {
-        className: 'psx-switch',
-        title: `Статус, который получит плагин, найденный в этой папке: ${on ? 'включённым' : 'выключенным'}. `
-          + 'Действует только при обнаружении: у уже найденных статус свой, этот переключатель их не трогает. '
-          + (chosen ? 'Сейчас выбрано вручную.' : `Сейчас не выбрано — ${kindHint}.`),
-      },
-        h('input', {
-          type: 'checkbox',
-          role: 'switch',
-          checked: on,
-          disabled: Boolean(busy),
-          'aria-label': `Новые в ${row.path}: ${on ? 'включать' : 'выключать'}`,
-          onChange: event => onChange(event.target.checked ? 'on' : 'off'),
-        }),
-        h('span', { className: 'psx-track' }),
-        h('span', { className: 'psx-folder-switch-text' }, on ? 'новые: включать' : 'новые: выключать'));
-    });
-
-    const ItemControls = memo(function ItemControls({ view, labels, problem, busy, onProject, onGlobal }) {
-      const status = statusOf(view, labels, problem);
-      const globalOn = (view?.globalOn ?? view?.defaultOn) === true;
-      const inherited = globalOn ? 'вкл' : 'выкл';
-      const blocked = Boolean(busy) || !status.ready;
-      const projectSeg = (value, text, className, title) => h('button', {
-        type: 'button',
-        className: `psx-seg-btn ${className} ${view?.project === value ? 'active' : ''}`,
-        disabled: blocked,
-        title,
-        onClick: () => onProject(value === undefined ? 'default' : (value ? 'on' : 'off')),
-      }, text);
-      return h('div', { className: 'psx-item-controls' },
-        h('span', { className: `psx-pill psx-pill-${status.tone}`, title: status.title },
-          h('span', { className: 'psx-dot' }), status.label),
-        h('label', {
-          className: 'psx-switch',
-          title: view?.project === true
-            ? 'Глобальное выключение не подействует: проект принудительно включает этот элемент'
-            : `Глобально: ${labels.name} ${labels.on} во всех проектах, где нет решения проекта`,
-        },
-          h('input', {
-            type: 'checkbox',
-            role: 'switch',
-            checked: globalOn,
-            disabled: blocked,
-            'aria-label': `Глобально: ${labels.name}`,
-            onChange: event => onGlobal(event.target.checked ? 'on' : 'off'),
-          }),
-          h('span', { className: 'psx-track' }),
-          'глобально'),
-        h('div', { className: 'psx-seg', title: 'Уровень проекта: «По умолч.» наследует глобальный, «Вкл»/«Выкл» перекрывают его' },
-          h('span', { className: 'psx-seg-label' }, 'Проект:'),
-          h('div', { className: 'psx-seg-group' },
-            projectSeg(undefined, 'По умолч.', '', `Наследует глобальный уровень: сейчас ${inherited}`),
-            projectSeg(true, '✓ Вкл', 'seg-on', 'Принудительно включить в этом проекте'),
-            projectSeg(false, '✕ Выкл', 'seg-off', 'Принудительно выключить в этом проекте'))));
-    });
-
     class PanelBoundary extends React.Component {
       constructor(props) {
         super(props);
@@ -1264,7 +840,9 @@ window.__ModuleLoader__.load({
       render() {
         if (this.state.error !== undefined) {
           const text = this.state.error instanceof Error ? this.state.error.message : String(this.state.error);
-          return h('div', { className: 'psx-root' }, h('div', { className: 'psx-error' }, `Плагины проекта: ${text}`));
+          return h('div', { className: 'psx-unified-host' },
+            h('div', { className: 'psx-unified-loading' },
+              h('div', { className: 'psx-error' }, `Плагины проекта: ${text}`)));
         }
         return this.props.children;
       }
@@ -1286,235 +864,6 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M3 12.5 12 17l9-4.5' }),
         h('path', { d: 'M8 19.5V21a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-1.5' }));
     }
-
-
-    /* ── src/components/set-row.js ── */
-    /**
-     * Unified set health & `SetRow` card component for `@maximxr/dsh-project-sets`.
-     */
-    function evaluateSetHealth(entry, live) {
-      const mcpIssues = (live?.mcp ?? [])
-        .filter(r => r.status === 'error' || r.status === 'reconnecting');
-      const mcpErrors = mcpIssues
-        .filter(r => r.error)
-        .map(r => `MCP ${r.name}: ${r.error}`);
-      const errors = [
-        ...(entry.problems ?? []),
-        ...(entry.skillProblems ?? []),
-        ...(live?.errors ?? []),
-        ...mcpErrors,
-      ];
-      const muted = entry.mutedSkills ?? 0;
-      const hasBlockingError = errors.length > 0 || mcpIssues.length > 0;
-      const hasFilterIssue = hasBlockingError || muted > 0;
-      return { errors, muted, hasBlockingError, hasFilterIssue };
-    }
-
-    function setTone(entry, view, live) {
-      if (view?.effective !== true) return undefined;
-      const { hasBlockingError } = evaluateSetHealth(entry, live);
-      return hasBlockingError ? undefined : 'on';
-    }
-
-    const DEDICATED_CONFIG_NAMES = { 'mcp_config.json': true, '.mcp.json': true, 'mcp.json': true };
-
-    const SetRow = memo(function SetRow({
-      entry,
-      view,
-      mcpModeView,
-      index,
-      busy,
-      modeBusy,
-      onProject,
-      onGlobal,
-      onMcpMode,
-      live,
-    }) {
-      const chips = [];
-      if (entry.rules > 0) chips.push(h('span', { className: 'psx-chip', key: 'rules' }, `правил: ${entry.rules}`));
-      if (entry.skills > 0) {
-        const total = entry.skillsTotal ?? entry.skills;
-        const label = total > entry.skills ? `скиллов: ${entry.skills} из ${total}` : `скиллов: ${entry.skills}`;
-        chips.push(h('span', { className: total > entry.skills ? 'psx-chip psx-chip-warn' : 'psx-chip', key: 'skills' }, label));
-      } else if ((entry.skillsTotal ?? 0) > 0) {
-        chips.push(h('span', { className: 'psx-chip psx-chip-warn', key: 'skills' }, `скиллов: 0 из ${entry.skillsTotal}`));
-      }
-      for (const name of entry.servers) {
-        const record = live?.mcp?.find(item => item.name === name);
-        const isOk = record?.status === 'active';
-        const isWarn = record?.status === 'error' || record?.status === 'reconnecting';
-        const className = isOk ? 'psx-chip psx-chip-ok'
-          : isWarn ? 'psx-chip psx-chip-warn' : 'psx-chip';
-        const title = record?.status === 'deferred'
-          ? 'Подключится при первом сообщении в чате (единый процесс на весь DSH, без старта в пустых окнах)'
-          : record?.status === 'connecting' ? 'Подключение MCP…'
-          : record?.status === 'reconnecting' ? `Переподключение MCP: ${record.error ?? ''}`
-          : isOk ? `Общий процесс MCP активен: инструментов ${record.toolCount ?? 0}, подключено чатов: ${record.consumers ?? 1}`
-          : record?.error ? explain(record.error) : undefined;
-        chips.push(h('span', { className, title, key: `mcp-${name}` }, `MCP: ${name}`));
-      }
-      if (chips.length === 0) {
-        chips.push(h('span', { className: 'psx-chip psx-chip-off', key: 'none' }, 'нет правил, скиллов и MCP'));
-      }
-
-      const { errors, muted } = evaluateSetHealth(entry, live);
-      const tone = setTone(entry, view, live);
-      const half = entry.halfSkills ?? 0;
-      const skillNote = muted > 0
-        ? `закрыто для всех: ${muted} — эти навыки набора не увидит ни модель, ни человек (метки в их SKILL.md)`
-        : half > 0 ? `с одним каналом: ${half} — у этих навыков набора закрыт либо каталог модели, либо /вызов` : undefined;
-
-      const hasMcp = Array.isArray(entry.servers) && entry.servers.length > 0 && typeof onMcpMode === 'function';
-      let mcpModeRow = null;
-      if (hasMcp) {
-        const mv = mcpModeView ?? {};
-        const fileLabel = mv.fileMode
-          ? `файл: ${MCP_MODE_NAMES[mv.fileMode] ?? mv.fileMode}`
-          : `умолч.: ${MCP_MODE_NAMES[mv.defaultMode] ?? 'Кратко (визитка)'}`;
-        const globalChosen = mv.global ?? 'auto';
-        const projChosen = mv.project;
-        const globalInheritedLabel = MCP_MODE_NAMES[mv.globalEffective] ?? 'Кратко';
-        const verdict = describeMcpModeVerdict(mv);
-        const canSaveToFile = Boolean(entry.mcpConfigFile && DEDICATED_CONFIG_NAMES[entry.mcpConfigFile]);
-
-        const projModeBtn = (val, text, title) => h('button', {
-          type: 'button',
-          className: `psx-seg-btn ${projChosen === val ? 'active' : ''}`,
-          disabled: Boolean(modeBusy),
-          title,
-          onClick: () => onMcpMode(entry.id, 'project', val ?? 'auto', false),
-        }, text);
-
-        mcpModeRow = h('div', { className: 'psx-marks-row' },
-          h('span', {
-            className: 'psx-marks-label',
-            title: 'Как инструменты MCP этого набора подаются в контекст модели (без сжигания кэша при переключении посреди чата)',
-          }, 'Контекст MCP:'),
-          h('label', { className: 'psx-default-mode-bar', title: 'Глобальный режим для всех проектов, где нет переопределения проекта' },
-            h('span', null, 'глобально:'),
-            h('select', {
-              className: 'psx-mode-select',
-              value: globalChosen,
-              disabled: Boolean(modeBusy),
-              'aria-label': `Глобальный режим MCP для ${entry.title}`,
-              onChange: ev => onMcpMode(entry.id, 'global', ev.target.value, false),
-            },
-              h('option', { value: 'auto' }, `Авто (${fileLabel})`),
-              h('option', { value: 'lazy' }, 'Lazy (только имена)'),
-              h('option', { value: 'brief' }, 'Кратко (визитка)'),
-              h('option', { value: 'eager' }, 'Полный (Eager)'))),
-          h('div', { className: 'psx-seg', title: 'Переопределение режима MCP только для выбранного проекта' },
-            h('span', { className: 'psx-seg-label' }, 'Проект:'),
-            h('div', { className: 'psx-seg-group' },
-              projModeBtn(undefined, 'По умолч.', `Наследует глобальный выбор (${globalInheritedLabel})`),
-              projModeBtn('lazy', 'Lazy', 'Только имена инструментов в хвосте (~10 ток.), схема по запросу'),
-              projModeBtn('brief', 'Кратко', 'Имена + аргументы + 1 фраза описания в хвосте (~45 ток.)'),
-              projModeBtn('eager', 'Полный', 'Полная нативная JSON-схема в request.tools (если чат уже идёт — временно в хвосте до /compact)'))),
-          canSaveToFile ? h('button', {
-            type: 'button',
-            className: 'psx-btn psx-btn-xs psx-btn-save-file',
-            disabled: Boolean(modeBusy),
-            title: `Записать текущий итоговый режим (${MCP_MODE_NAMES[mv.effective] ?? mv.effective}) в сам файл ${entry.mcpConfigFile} этого плагина`,
-            onClick: () => onMcpMode(entry.id, 'project', mv.effective === 'per-tool' ? 'eager' : (mv.effective ?? 'brief'), true),
-          }, modeBusy ? 'Запись…' : '💾 В файл') : null,
-          h('span', { className: `psx-reach psx-reach-${verdict.tone}`, title: verdict.title }, verdict.label));
-      }
-
-      return h('div', { className: `psx-item ${tone === undefined ? 'psx-off' : `psx-item-tone-${tone}`}` },
-        h('div', { className: 'psx-item-head' },
-          h('div', { className: 'psx-item-main' },
-            h('div', { className: 'psx-title-row' },
-              index === undefined ? null : h('span', { className: 'psx-index' }, `#${index}`),
-              h('span', { className: 'psx-name' }, entry.title),
-              h('span', { className: 'psx-sub' }, entry.id)),
-            entry.description ? h('div', { className: 'psx-desc' }, entry.description) : null,
-            h('div', { className: 'psx-meta' }, chips),
-            h('div', { className: 'psx-path' }, entry.path)),
-          h(ItemControls, {
-            view,
-            labels: SET_LABELS,
-            busy,
-            onProject: value => onProject(entry.id, value),
-            onGlobal: value => onGlobal(entry.id, value),
-          })),
-        mcpModeRow,
-        entry.selfDisabled
-          ? h('div', { className: 'psx-note' },
-              'в plugin.json стоит disabled: true — набор отключает сам себя. Режимы «найденные» его не включат, но переключатель может.')
-          : null,
-        skillNote ? h('div', { className: muted > 0 ? 'psx-error' : 'psx-note' }, skillNote) : null,
-        ...(entry.skillNotes ?? []).map((text, key) => h('div', { className: 'psx-note', key: `note-${key}` }, text)),
-        ...errors.map((text, key) => h('div', { className: 'psx-error', key: `error-${key}` }, explain(text))));
-    });
-
-
-    /* ── src/components/skill-row.js ── */
-    /**
-     * `SkillRow` card component for standalone bare skills in `@maximxr/dsh-project-sets`.
-     */
-    function skillTone(row, view) {
-      if (row.problem !== undefined || view?.effective !== true) return undefined;
-      const { channels } = channelVerdict(row);
-      return channels === 2 ? 'on' : channels === 1 ? 'warn' : undefined;
-    }
-
-    const SkillRow = memo(function SkillRow({ row, view, index, switchBusy, marksBusy, onProject, onGlobal, onMarks }) {
-      const reach = channelVerdict(row);
-      const tone = skillTone(row, view);
-      const slashClosed = row.userInvocable === false;
-      const mark = (markName, label, checked, title) => h('label', {
-        className: 'psx-switch',
-        title,
-        key: markName,
-      },
-        h('input', {
-          type: 'checkbox',
-          role: 'switch',
-          checked,
-          disabled: marksBusy,
-          'aria-label': `${label}: ${row.name}`,
-          onChange: event => onMarks(row.name, { [markName]: event.target.checked }),
-        }),
-        h('span', { className: 'psx-track' }),
-        label);
-
-      return h('div', {
-        className: `psx-item ${tone === undefined ? 'psx-off' : `psx-item-tone-${tone}`}`,
-      },
-        h('div', { className: 'psx-item-head' },
-          h('div', { className: 'psx-item-main' },
-            h('div', { className: 'psx-title-row' },
-              h('span', { className: 'psx-index' }, `#${index}`),
-              h('span', {
-                className: `psx-slash ${slashClosed ? 'psx-slash-off' : ''}`,
-                title: slashClosed
-                  ? 'В файле user-invocable: false — этого вызова нет в меню /'
-                  : `Человек вызывает навык как /${row.name}`,
-              }, `/${row.name}`)),
-            row.description ? h('div', { className: 'psx-desc' }, row.description) : null,
-            h('div', { className: 'psx-path' }, row.file ?? row.root)),
-          h(ItemControls, {
-            view,
-            labels: SKILL_LABELS,
-            problem: row.problem,
-            busy: row.problem !== undefined || switchBusy,
-            onProject: value => onProject(row.name, value),
-            onGlobal: value => onGlobal(row.name, value),
-          })),
-        h('div', { className: 'psx-marks-row' },
-          h('span', { className: 'psx-marks-label' }, 'метки в файле:'),
-          mark('model', 'модель', row.modelInvocable !== false,
-            'disable-model-invocation: снимает навык с автоматического вызова моделью (каталог и инструмент skill), ручной /вызов остаётся'),
-          mark('user', 'ручной вызов', row.userInvocable !== false,
-            'user-invocable: false убирает навык из меню / и отключает подмешивание по /имя'),
-          h('span', { className: `psx-reach psx-reach-${reach.tone}`, title: reach.title }, reach.label)),
-        reach.channels === 0
-          ? h('div', { className: 'psx-error' },
-              'Файл закрыт для всех: модель не видит навык, и /имя не работает — это касается и других программ, а не только DSH.')
-          : null,
-        row.problem ? h('div', { className: 'psx-error' }, explain(row.problem)) : null,
-        row.note && reach.channels > 0 ? h('div', { className: 'psx-note' }, row.note) : null);
-    });
 
 
     /* ── src/components/chat-tools.js ── */
@@ -2272,7 +1621,6 @@ window.__ModuleLoader__.load({
               UiStore.applyUiPrefs({
                 ...payload.global.ui,
                 panelTheme: payload.global.ui.panelTheme || 'dsh',
-                panelView: payload.global.ui.panelView || 'unified',
               });
             }
           })
@@ -2371,20 +1719,7 @@ window.__ModuleLoader__.load({
             onChange: ev => { void setChoiceKey('panelTheme', ev.target.value); },
           },
             h('option', { value: 'dsh' }, 'Авто — тема DSH'),
-            h('option', { value: 'native' }, 'Фирменная Dark'))),
-        h('div', { className: 'psx-settings-row', key: 'panelView' },
-          h('div', { style: { minWidth: 0, flex: 1 } },
-            h('div', { style: { fontSize: '13px', fontWeight: 500 } }, 'Режим интерфейса панели'),
-            h('div', { className: 'psx-desc' }, 'Единый расширенный интерфейс AI Plugin Manager (с открытием папок, перемещением, GitHub и редактором метаданных) или классический список.')),
-          h('select', {
-            className: 'psx-mode-select',
-            value: ui.panelView || 'unified',
-            disabled: busyKey === 'panelView',
-            'aria-label': 'Режим интерфейса панели',
-            onChange: ev => { void setChoiceKey('panelView', ev.target.value); },
-          },
-            h('option', { value: 'unified' }, 'Единый AI Plugin Manager'),
-            h('option', { value: 'classic' }, 'Классический список DSH'))));
+            h('option', { value: 'native' }, 'Фирменная Dark'))));
     }
 
 
@@ -2934,12 +2269,10 @@ window.__ModuleLoader__.load({
     /**
      * Main `ProjectsPanel` page component for `@maximxr/dsh-project-sets`.
      *
-     * Supports:
-     * 1. `UnifiedWebviewPanel` (default in browser): mounts the full-featured shared `webview/` UI
-     *    of Antigravity Plugin Manager inside DSH's `main` slot (`<iframe srcDoc>` + RPC bridge),
-     *    with live DSH CSS token theme syncing (`Авто — тема DSH` <-> `Фирменная Dark`),
-     *    `ChatToolsModal`, `CreateMcpModal`, OS Explorer/file openers, and active chat auto-follow.
-     * 2. `ClassicProjectsPanel`: compact native React list view (also used in Node SSR tests).
+     * Mounts the shared `webview/` UI of AI Skill & Plugin Manager directly inside
+     * DSH's `main` slot (`<iframe srcDoc>` + RPC bridge `/api/project-sets/rpc`),
+     * with live DSH CSS token theme syncing (`Авто — тема DSH` <-> `Фирменная Dark`),
+     * `ChatToolsModal`, `CreateMcpModal`, OS Explorer/file openers, and active chat auto-follow.
      */
     const CUSTOM_FOLDERS_LS_KEY = 'dsh.project-sets.custom-folders';
 
@@ -3022,7 +2355,7 @@ window.__ModuleLoader__.load({
       return { __apmDshThemeSync: true, theme: mode, isLight, vars };
     }
 
-    function UnifiedWebviewPanel(props) {
+    function ProjectsPanel(props) {
       const ctx = props.ctx ?? props.host?.ctx;
       const ui = UiStore.useUiPrefs();
       const iframeRef = useRef(null);
@@ -3079,7 +2412,6 @@ window.__ModuleLoader__.load({
         return () => ctrl?.abort();
       }, [ctx, loadBundle]);
 
-      // Keep iframe theme synced whenever `ui.panelTheme` or DSH host root theme attributes change
       useEffect(() => {
         syncThemeToIframe(ui.panelTheme);
       }, [ui.panelTheme, syncThemeToIframe]);
@@ -3157,7 +2489,6 @@ window.__ModuleLoader__.load({
         return res;
       }, [ctx]);
 
-      // Listen for RPC messages from the sandboxed Unified Webview iframe (`ev.source` verified!)
       useEffect(() => {
         if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
 
@@ -3234,7 +2565,6 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener('message', onMessage);
       }, [ctx, dispatchRpc, loadBundle, syncThemeToIframe]);
 
-      // Auto-follow active chat / workspace switches in DSH unless the user explicitly picked a project
       useEffect(() => {
         let prevSession = currentSessionId(ctx);
         let prevProject = currentProjectPath(ctx);
@@ -3271,17 +2601,11 @@ window.__ModuleLoader__.load({
         return h('div', { className: 'psx-unified-host' },
           h('div', { className: 'psx-unified-loading', style: { flexDirection: 'column', gap: '12px' } },
             h('div', { className: 'psx-error' }, `⚠ Не удалось загрузить интерфейс панели: ${bundleErr}`),
-            h('div', { style: { display: 'flex', gap: '8px' } },
-              h('button', {
-                type: 'button',
-                className: 'psx-btn',
-                onClick: () => { void loadBundle(bundleLangRef.current, ui.panelTheme); },
-              }, '↻ Повторить'),
-              h('button', {
-                type: 'button',
-                className: 'psx-btn',
-                onClick: () => { void UiStore.saveUiPrefsPatch({ panelView: 'classic' }); },
-              }, 'Открыть классический вид'))));
+            h('button', {
+              type: 'button',
+              className: 'psx-btn',
+              onClick: () => { void loadBundle(bundleLangRef.current, ui.panelTheme); },
+            }, '↻ Повторить')));
       }
 
       return h('div', { className: 'psx-unified-host' },
@@ -3318,743 +2642,6 @@ window.__ModuleLoader__.load({
               'aria-label': 'Закрыть',
               onClick: () => setToastMsg(''),
             }, '✕'))) : null);
-    }
-
-    function ClassicProjectsPanel(props) {
-      const ctx = props.ctx ?? props.host?.ctx;
-      const host = props.host;
-      const [data, setData] = useState(undefined);
-      const [selected, setSelected] = useState('');
-      const [busy, setBusy] = useState('');
-      const [error, setError] = useState('');
-      const [notice, setNotice] = useState('');
-      const [fetched, setFetched] = useState('');
-      const [tick, setTick] = useState(0);
-      const [activeTab, setActiveTab] = useState('all');
-      const [searchQuery, setSearchQuery] = useState('');
-      const [statusFilter, setStatusFilter] = useState('all');
-      const [createOpen, setCreateOpen] = useState(false);
-      const selectedRef = useRef('');
-      const userPickedRef = useRef(false);
-
-      const commitPayload = useCallback(payload => {
-        setData(payload);
-        if (payload?.global?.ui) UiStore.applyUiPrefs(payload.global.ui);
-        UiStore.refreshActiveBadge(currentSessionId(ctx) || '');
-        setError('');
-        setFetched(formatSnapshotTime(ctx));
-      }, [ctx]);
-
-      useEffect(() => {
-        const pendingTab = UiStore.consumePendingPanelTab();
-        if (pendingTab) setActiveTab(pendingTab);
-      }, []);
-
-      const refresh = useCallback(async signal => {
-        try {
-          const payload = await readState(signal);
-          if (signal?.aborted) return undefined;
-          commitPayload(payload);
-          return payload;
-        } catch (reason) {
-          if (signal?.aborted || reason?.name === 'AbortError') return undefined;
-          setError(reason instanceof Error ? reason.message : String(reason));
-          return undefined;
-        }
-      }, [commitPayload]);
-
-      // Follow active Session (including switching chats inside the SAME project) and workspace list
-      useEffect(() => {
-        let prevSession = currentSessionId(ctx);
-        let prevProject = currentProjectPath(ctx);
-        let prevWorkspaces = workspacePathsKey(ctx);
-        const follow = () => {
-          const nextSession = currentSessionId(ctx);
-          const nextProject = currentProjectPath(ctx);
-          const nextWorkspaces = workspacePathsKey(ctx);
-          if (nextSession === prevSession && nextProject === prevProject && nextWorkspaces === prevWorkspaces) return;
-          prevSession = nextSession;
-          prevProject = nextProject;
-          prevWorkspaces = nextWorkspaces;
-          setTick(value => value + 1);
-        };
-        const cleanups = [];
-        for (const name of ['sessions', 'workspaces']) {
-          try {
-            const target = service(ctx, name);
-            if (typeof target?.list?.subscribe === 'function') cleanups.push(target.list.subscribe(follow));
-          } catch {}
-        }
-        return () => {
-          for (const dispose of cleanups) {
-            try { dispose(); } catch {}
-          }
-        };
-      }, [ctx]);
-
-      useEffect(() => {
-        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-        void refresh(controller?.signal);
-        return () => controller?.abort();
-      }, [refresh, tick]);
-
-      const rereadAndRemount = useCallback(async () => {
-        setBusy('*');
-        try {
-          const payload = await rescan();
-          commitPayload(payload);
-        } catch (reason) {
-          setError(reason instanceof Error ? reason.message : String(reason));
-        } finally {
-          setBusy('');
-        }
-      }, [commitPayload]);
-
-      // Adopt the on-screen project (junction- and session-aware) until the user picks one manually
-      useEffect(() => {
-        const projects = data?.projects ?? [];
-        const activeSid = currentSessionId(ctx);
-        const current = host?.currentProjectPath?.() || currentProjectPath(ctx);
-        const matched = projects.find(item => projectMatches(item, current, activeSid));
-        const matchCurrent = matched?.path ?? current;
-        const selectedStillExists = selectedRef.current !== '' && projects.some(item => samePath(item.path, selectedRef.current));
-        if (userPickedRef.current === true && selectedStillExists) return;
-        const target = matchCurrent || (!selectedStillExists ? (projects[0]?.path ?? '') : selectedRef.current);
-        if (target && target !== selectedRef.current) {
-          selectedRef.current = target;
-          setSelected(target);
-        }
-      }, [ctx, data, host, tick]);
-
-      const project = useMemo(() => {
-        if (!data) return undefined;
-        const projects = data.projects ?? [];
-        const activeSid = currentSessionId(ctx);
-        return projects.find(item => projectMatches(item, selected, undefined))
-          ?? projects.find(item => projectMatches(item, selectedRef.current, undefined))
-          ?? (selected === '' && selectedRef.current === ''
-            ? (projects.find(item => projectMatches(item, '', activeSid)) ?? projects[0])
-            : undefined);
-      }, [ctx, data, selected]);
-
-      const live = useMemo(() => {
-        if (!data?.live || !project?.path) return undefined;
-        const candidates = data.live.filter(item => samePath(item.project, project.path));
-        if (candidates.length === 0) return undefined;
-        const activeSid = currentSessionId(ctx);
-        if (activeSid) {
-          const exact = candidates.find(item => item.sessionId === activeSid);
-          if (exact) return exact;
-        }
-        return candidates.find(item => (item.sets ?? []).some(s => (s.mcp ?? []).some(m => m.status && m.status !== 'deferred')))
-          ?? candidates[0];
-      }, [ctx, data, project, tick]);
-
-      const setProject = useCallback(async (id, value, kind) => {
-        if (!project) return;
-        setBusy(`${kind}:${id}`);
-        try {
-          const payload = await writeEnabled(project.path, id, value, kind, 'project');
-          commitPayload(payload);
-        } catch (reason) {
-          setError(reason instanceof Error ? reason.message : String(reason));
-        } finally {
-          setBusy('');
-        }
-      }, [project, commitPayload]);
-
-      const setGlobal = useCallback(async (id, value, kind) => {
-        setBusy(`${kind}:${id}`);
-        try {
-          const payload = await writeEnabled(null, id, value, kind, 'global');
-          commitPayload(payload);
-        } catch (reason) {
-          setError(reason instanceof Error ? reason.message : String(reason));
-        } finally {
-          setBusy('');
-        }
-      }, [commitPayload]);
-
-      const addSource = useCallback(async kind => {
-        setBusy(`add:${kind}`);
-        setNotice('');
-        try {
-          const path = await pickFolder();
-          if (!path) {
-            setError('Папка не выбрана: диалог закрыт без выбора.');
-            return;
-          }
-          const payload = await writeSource('add', path, kind);
-          commitPayload(payload);
-          setNotice(describeSource(payload, kind, path));
-        } catch (reason) {
-          setError(reason instanceof Error ? reason.message : String(reason));
-        } finally {
-          setBusy('');
-        }
-      }, [commitPayload]);
-
-      const removeSource = useCallback(async path => {
-        setBusy(`remove:${path}`);
-        setNotice('');
-        try {
-          const payload = await writeSource('remove', path);
-          commitPayload(payload);
-          setNotice(`Папка убрана из списка сканирования: ${path}.`);
-        } catch (reason) {
-          setError(reason instanceof Error ? reason.message : String(reason));
-        } finally {
-          setBusy('');
-        }
-      }, [commitPayload]);
-
-      const setFolderStatus = useCallback(async (path, value) => {
-        setBusy(`folder:${path}`);
-        setNotice('');
-        try {
-          const payload = await writeFolderStatus(path, value);
-          commitPayload(payload);
-          setNotice(`Папка ${path}: найденные плагины получат статус «${value === 'on' ? 'включён' : 'выключен'}». Уже найденные не тронуты.`);
-        } catch (reason) {
-          setError(reason instanceof Error ? reason.message : String(reason));
-        } finally {
-          setBusy('');
-        }
-      }, [commitPayload]);
-
-      const setMarks = useCallback(async (name, patch) => {
-        setBusy(`marks:${name}`);
-        setNotice('');
-        try {
-          const payload = await writeMarks(name, patch);
-          commitPayload(payload);
-          const model = payload.marks?.modelInvocable === false ? 'выключена' : 'включена';
-          const human = payload.marks?.userInvocable === false ? 'выключен' : 'включён';
-          setNotice(`${name}: в файле теперь модель ${model}, /вызов ${human}${payload.changed ? '' : ' — правка не требовалась'}. ${payload.file ?? ''}`);
-        } catch (reason) {
-          setError(reason instanceof Error ? reason.message : String(reason));
-        } finally {
-          setBusy('');
-        }
-      }, [commitPayload]);
-
-      const onSetProject = useCallback((id, value) => { void setProject(id, value, 'set'); }, [setProject]);
-      const onSetGlobal = useCallback((id, value) => { void setGlobal(id, value, 'set'); }, [setGlobal]);
-      const onSkillProject = useCallback((name, value) => { void setProject(name, value, 'skill'); }, [setProject]);
-      const onSkillGlobal = useCallback((name, value) => { void setGlobal(name, value, 'skill'); }, [setGlobal]);
-      const onSkillMarks = useCallback((name, patch) => { void setMarks(name, patch); }, [setMarks]);
-
-      const onRestartMcp = useCallback(async (serverKey, serverLabel) => {
-        setBusy(`mcp:${serverKey}`);
-        setNotice('');
-        try {
-          const payload = await restartMcpServer(serverKey);
-          commitPayload(payload);
-          const failed = (payload.results ?? []).filter(item => !item.ok);
-          if (failed.length > 0) {
-            setError(failed.map(item => `${item.name}: ${item.error}`).join('; '));
-          } else {
-            setNotice(`MCP «${serverLabel || serverKey}» перезапущен (единый процесс).`);
-          }
-        } catch (reason) {
-          setError(reason instanceof Error ? reason.message : String(reason));
-        } finally {
-          setBusy('');
-        }
-      }, [commitPayload]);
-
-      const onMcpMode = useCallback(async (setId, scope, mode, writeFile = false) => {
-        if (scope === 'project' && !project && !writeFile) return;
-        setBusy(`mcpmode:${setId}`);
-        setNotice('');
-        try {
-          const payload = await writeMcpModeRequest({
-            scope,
-            project: project?.path,
-            setId,
-            mode,
-            ...(writeFile ? { writeFile: true } : {}),
-          });
-          commitPayload(payload);
-          if (writeFile) {
-            const fr = payload.fileResult;
-            const modeLabel = MCP_MODE_NAMES[mode] ?? mode;
-            setNotice(`${setId}: режим «${modeLabel}» записан в ${fr?.file ?? 'mcp_config.json'}${fr?.changed === false ? ' (файл уже был в этом состоянии)' : ''}.`);
-          } else {
-            const modeLabel = mode === 'auto' ? 'Авто (по конфигу)' : (MCP_MODE_NAMES[mode] ?? mode);
-            setNotice(`${setId}: режим MCP (${scope === 'global' ? 'глобально' : 'для проекта'}) → «${modeLabel}». Активные чаты сохранили кэш.`);
-          }
-        } catch (reason) {
-          setError(reason instanceof Error ? reason.message : String(reason));
-        } finally {
-          setBusy('');
-        }
-      }, [project, commitPayload]);
-
-      const onDefaultMcpMode = useCallback(async mode => {
-        setBusy('mcpmode:*');
-        setNotice('');
-        try {
-          const payload = await writeMcpModeRequest({ scope: 'default', mode });
-          commitPayload(payload);
-          setNotice(`Режим MCP по умолчанию (для плагинов без пометки в mcp_config.json): «${MCP_MODE_NAMES[mode] ?? mode}».`);
-        } catch (reason) {
-          setError(reason instanceof Error ? reason.message : String(reason));
-        } finally {
-          setBusy('');
-        }
-      }, [commitPayload]);
-
-      const onRebuildCache = useCallback(async targetSessionId => {
-        if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
-          const ok = window.confirm(
-            'Пересобрать нативные схемы инструментов прямо сейчас?\n\n'
-            + '⚠️ В уже идущем длинном чате это 1 раз обнулит префикс-кэш Google на следующем сообщении (может потратить ~5–10% 5-часовой квоты на контексте 400k+).\n\n'
-            + 'Если не к спеху — при команде /compact пересборка произойдёт автоматически и бесплатно.',
-          );
-          if (!ok) return;
-        }
-        setBusy('rebuild-cache');
-        setNotice('');
-        try {
-          const payload = await rebuildMcpCache({
-            ...(targetSessionId ? { sessionId: targetSessionId } : {}),
-            ...(project?.path ? { project: project.path } : {}),
-          });
-          commitPayload(payload);
-          setNotice(`Кэш схем инструментов разблокирован и пересобран (обновлено чатов: ${payload.rebuiltCount ?? 0}).`);
-          setTick(v => v + 1);
-        } catch (reason) {
-          setError(reason instanceof Error ? reason.message : String(reason));
-        } finally {
-          setBusy('');
-        }
-      }, [project, commitPayload]);
-
-      const normalizedQuery = searchQuery.trim().toLowerCase();
-      const matchesQuery = (...fields) => {
-        if (!normalizedQuery) return true;
-        return fields.some(val => typeof val === 'string' && val.toLowerCase().includes(normalizedQuery));
-      };
-      const matchesStatus = (effective, hasProblem) => {
-        if (statusFilter === 'all') return true;
-        if (statusFilter === 'active') return effective === true && !hasProblem;
-        if (statusFilter === 'inactive') return effective !== true && !hasProblem;
-        if (statusFilter === 'issues') return Boolean(hasProblem);
-        return true;
-      };
-
-      const allSets = data?.sets ?? [];
-      const allSkills = data?.skills ?? [];
-      const allSources = data?.sources ?? [];
-      const poolRows = data?.mcpPool ?? [];
-
-      const filteredSets = useMemo(() => {
-        if (!project) return allSets;
-        return allSets.filter(entry => {
-          const view = project.setView?.[entry.id.toLowerCase()];
-          const liveSet = live?.sets?.find(item => item.id.toLowerCase() === entry.id.toLowerCase());
-          const { hasFilterIssue } = evaluateSetHealth(entry, liveSet);
-          return matchesStatus(view?.effective, hasFilterIssue)
-            && matchesQuery(entry.id, entry.title, entry.description, entry.path, ...(entry.servers ?? []));
-        });
-      }, [allSets, project, live, statusFilter, normalizedQuery]);
-
-      const filteredSkills = useMemo(() => {
-        if (!project) return allSkills;
-        return allSkills.filter(row => {
-          const view = project.skillView?.[row.name.toLowerCase()];
-          const reach = channelVerdict(row);
-          const hasProblem = row.problem !== undefined || reach.channels === 0;
-          return matchesStatus(view?.effective, hasProblem)
-            && matchesQuery(row.name, row.description, row.file, row.root);
-        });
-      }, [allSkills, project, statusFilter, normalizedQuery]);
-
-      const resetFilters = useCallback(() => {
-        setSearchQuery('');
-        setStatusFilter('all');
-        setActiveTab('all');
-      }, []);
-
-      const hasNarrowFilter = normalizedQuery.length > 0 || statusFilter !== 'all';
-
-      const tabBtn = (id, label, count) => h('button', {
-        key: id,
-        type: 'button',
-        role: 'tab',
-        'aria-selected': activeTab === id,
-        className: `psx-tab ${activeTab === id ? 'active' : ''}`,
-        onClick: () => setActiveTab(id),
-      }, label, count !== undefined ? h('span', { className: 'psx-tab-count' }, `(${count})`) : null);
-
-      const filterBtn = (id, label) => h('button', {
-        key: id,
-        type: 'button',
-        className: `psx-filter-btn ${statusFilter === id ? 'active' : ''}`,
-        onClick: () => setStatusFilter(id),
-      }, label);
-
-      const head = h('div', { className: 'psx-head' },
-        h('div', { className: 'psx-head-row' },
-          h('div', { className: 'psx-head-main' },
-            h('h2', { className: 'psx-title' }, 'Плагины проекта'),
-            h('div', { className: 'psx-sub' }, 'Правила, скиллы и общие MCP-серверы подключаются только чатам выбранного проекта.')),
-          h('div', { className: 'psx-head-actions' },
-            typeof document !== 'undefined' ? h('button', {
-              className: 'psx-btn psx-btn-xs',
-              type: 'button',
-              title: 'Переключить на расширенный единый интерфейс AI Plugin Manager',
-              onClick: () => { void UiStore.saveUiPrefsPatch({ panelView: 'unified' }); },
-            }, '✨ Единый UI') : null,
-            h('select', {
-              className: 'psx-select',
-              value: project?.path ?? selected,
-              'aria-label': 'Проект',
-              title: 'Проект, для которого показаны переключатели',
-              onChange: event => {
-                userPickedRef.current = Boolean(event.target.value);
-                selectedRef.current = event.target.value;
-                setSelected(event.target.value);
-              },
-            },
-              h('option', { value: '' }, '— выберите проект —'),
-              ...(data?.projects ?? []).map(item => h('option', { key: item.path, value: item.path }, `${item.title} — ${item.path}`))),
-            h('button', {
-              className: 'psx-btn psx-btn-rescan',
-              type: 'button',
-              disabled: busy === '*',
-              title: 'Перечитать папки хранилищ — появятся новые плагины и правки навыков, сделанные в IDE. '
-                + 'Затем заново подключаются наборы (MCP-серверы, правила, навыки) — во всех открытых чатах, не только в этом проекте.',
-              onClick: () => { void rereadAndRemount(); },
-            }, busy === '*' ? 'Перечитываю…' : 'Перечитать и переподключить'))),
-        data ? h('div', { className: 'psx-nav-bar' },
-          h('div', { className: 'psx-tabs', role: 'tablist' },
-            tabBtn('all', 'Все', allSets.length + allSkills.length),
-            tabBtn('sets', 'Наборы', allSets.length),
-            tabBtn('skills', 'Навыки', allSkills.length),
-            tabBtn('sources', 'Хранилища и MCP', allSources.length + poolRows.length),
-            tabBtn('chat-tools', 'Инструменты чата', (live?.pendingChangesCount ?? 0) > 0 ? `⚡${live.pendingChangesCount}` : undefined)),
-          h('span', { className: 'psx-nav-divider', 'aria-hidden': true }),
-          activeTab !== 'chat-tools' ? h('div', { className: 'psx-filters', role: 'group', 'aria-label': 'Фильтр состояния' },
-            filterBtn('all', 'Все'),
-            filterBtn('active', 'Активные'),
-            filterBtn('inactive', 'Выключенные'),
-            filterBtn('issues', 'Проблемы')) : null,
-          h('div', { className: 'psx-search-wrap' },
-            h('input', {
-              className: 'psx-search-input',
-              type: 'text',
-              value: searchQuery,
-              placeholder: activeTab === 'chat-tools' ? 'Поиск инструмента или MCP…' : 'Поиск по имени или пути…',
-              'aria-label': 'Поиск плагинов и навыков',
-              onChange: event => setSearchQuery(event.target.value),
-            }),
-            h('button', {
-              type: 'button',
-              className: `psx-search-clear ${searchQuery ? 'visible' : ''}`,
-              tabIndex: searchQuery ? 0 : -1,
-              'aria-label': 'Очистить поиск',
-              title: 'Очистить поиск',
-              onClick: () => setSearchQuery(''),
-            }, '✕'))) : null);
-
-      const showSources = activeTab === 'all' || activeTab === 'sources';
-      const showSets = activeTab === 'all' || activeTab === 'sets';
-      const showLive = activeTab === 'all' || activeTab === 'sources';
-      const showSkills = activeTab === 'all' || activeTab === 'skills';
-      const showChatTools = activeTab === 'chat-tools';
-
-      const body = [];
-      if (!data) {
-        body.push(h('div', { className: 'psx-empty', key: 'loading' }, 'Загружаю…'));
-      } else if (!project) {
-        body.push(h('div', { className: 'psx-empty', key: 'noproject' },
-          'Откройте чат внутри проекта или выберите проект в выпадающем списке сверху.'));
-      } else {
-        if (data.moduleError) {
-          body.push(h('div', { className: 'psx-error', key: 'modules' },
-            `Штатная среда MCP не найдена: ${data.moduleError}`));
-        }
-        if (project.error) {
-          body.push(h('div', { className: 'psx-error', key: 'manifest' }, `Манифест: ${project.error}`));
-        }
-        if ((project.unknown?.length ?? 0) > 0) {
-          body.push(h('div', { className: 'psx-warn', key: 'unknown-sets' },
-            `В манифесте проекта указаны неизвестные наборы (${project.unknown.length}): ${project.unknown.join(', ')}.`));
-        }
-        if (showChatTools) {
-          const projLiveList = (data.live ?? []).filter(item => samePath(item.project, project.path));
-          const activeSid = currentSessionId(ctx) ?? live?.sessionId ?? '';
-          const activeLiveTitle = projLiveList.find(s => s.sessionId === activeSid)?.title ?? '';
-          body.push(h(ChatToolsSection, {
-            key: 'chat-tools',
-            ctx,
-            projectPath: project.path,
-            liveSessions: projLiveList,
-            activeSessionId: activeSid,
-            initialTitle: sessionTitleOf(ctx, activeSid, activeLiveTitle),
-            searchQuery,
-            busyRebuild: busy === 'rebuild-cache',
-            onRebuildCache,
-            onError: msg => setError(msg),
-            onNotice: msg => setNotice(msg),
-          }));
-        }
-
-        if (showSets) {
-          const defaultMcpMode = data.global?.defaultMcpMode ?? 'brief';
-          const rows = filteredSets.map((entry, index) => h(SetRow, {
-            key: entry.id,
-            entry,
-            index: index + 1,
-            view: project.setView?.[entry.id.toLowerCase()],
-            mcpModeView: project.mcpModeView?.[entry.id.toLowerCase()],
-            busy: busy === `set:${entry.id}`,
-            modeBusy: busy === `mcpmode:${entry.id}` || busy === 'mcpmode:*',
-            onProject: onSetProject,
-            onGlobal: onSetGlobal,
-            onMcpMode,
-            live: live?.sets?.find(item => item.id.toLowerCase() === entry.id.toLowerCase()),
-          }));
-          body.push(h('div', { className: 'psx-section', key: 'sets' },
-            h('div', { className: 'psx-section-head' },
-              h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: '12px', flexWrap: 'wrap' } },
-                h('div', { className: 'psx-name' }, 'Наборы из хранилищ'),
-                h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
-                  h('button', {
-                    type: 'button',
-                    className: 'psx-btn psx-btn-xs psx-btn-add',
-                    title: 'Создать новый набор (plugin.json + mcp_config.json) для облачного URL или локального MCP-сервера',
-                    onClick: () => setCreateOpen(true),
-                  }, '+ Добавить MCP'),
-                  h('label', {
-                    className: 'psx-default-mode-bar',
-                    title: 'Какой режим применять к MCP-наборам, у которых в mcp_config.json не указано eager/mode',
-                  },
-                    h('span', null, 'MCP без конфига по умолч.:'),
-                    h('select', {
-                      className: 'psx-mode-select',
-                      value: defaultMcpMode,
-                      disabled: busy === 'mcpmode:*',
-                      'aria-label': 'Режим MCP по умолчанию',
-                      onChange: ev => { void onDefaultMcpMode(ev.target.value); },
-                    },
-                      h('option', { value: 'brief' }, 'Кратко (визитка ~45 ток.)'),
-                      h('option', { value: 'lazy' }, 'Lazy (только имена ~10 ток.)'),
-                      h('option', { value: 'eager' }, 'Полный (Eager в tools)'))))),
-              h('div', { className: 'psx-desc' },
-                'Набор включается вручную — он может принести правила и MCP-серверы. При включении/выключении посреди чата префикс-кэш защищён (до /compact изменения идут в хвост через call_mcp_tool).')),
-            ...(rows.length > 0
-              ? rows
-              : [h('div', { className: 'psx-empty', key: 'empty-sets' },
-                  h('span', null, allSets.length === 0 ? 'В центральных папках наборы не найдены.' : 'По текущему фильтру наборов не найдено.'),
-                  hasNarrowFilter ? h('button', { className: 'psx-btn psx-btn-xs', type: 'button', onClick: resetFilters }, 'Сбросить фильтры') : null)])));
-        }
-
-        if (showLive) {
-          const bareCount = (live?.bareSkills ?? []).length;
-          const liveText = live
-            ? `Подключено в этом проекте: наборов ${live.sets.length}, скилл-папок ${live.skills.length}, отдельных навыков ${bareCount}`
-            : 'В этом проекте пока нет открытых чатов — набор применится, как только чат откроется.';
-          const details = [];
-          if (bareCount > 0) details.push(h('div', { className: 'psx-note', key: 'live-bare' }, `навыки: ${live.bareSkills.join(', ')}`));
-          if (live) {
-            const mountedBare = new Set((live.bareSkills ?? []).map(n => String(n).toLowerCase()));
-            const unknownBare = new Set((project.unknownSkills ?? []).map(n => String(n).toLowerCase()));
-            const missingBare = (project.skills ?? []).filter(n => {
-              const key = String(n).toLowerCase();
-              return !mountedBare.has(key) && !unknownBare.has(key);
-            });
-            if (missingBare.length > 0) {
-              details.push(h('div', { className: 'psx-warn', key: 'live-missing-bare' },
-                `В открытом чате не смонтированы (${missingBare.length}): ${missingBare.join(', ')} — нажмите «Перечитать и переподключить» (или перезапустите DSH, если хост обновился).`));
-            }
-          }
-          for (const text of live?.bareErrors ?? []) details.push(h('div', { className: 'psx-error', key: `bare-err-${text}` }, explain(text)));
-          if (live?.sets?.length) {
-            details.push(h('div', { className: 'psx-note', key: 'live-sets' }, live.sets.map(item => item.id).join(', ')));
-            const servers = live.sets.flatMap(item => item.mcp.map(record => {
-              const extra = record.status === 'active' && record.toolCount > 0
-                ? ` · ${record.toolCount} инстр.` : '';
-              return `${record.name} (${record.status}${extra})`;
-            }));
-            if (servers.length > 0) details.push(h('div', { className: 'psx-note', key: 'live-mcp' }, `MCP в проекте: ${servers.join(', ')}`));
-            for (const item of live.sets) {
-              for (const text of item.errors) details.push(h('div', { className: 'psx-error', key: `err-${item.id}-${text}` }, `${item.id}: ${explain(text)}`));
-              for (const record of item.mcp) {
-                if ((record.status === 'error' || record.status === 'reconnecting') && record.error) {
-                  details.push(h('div', { className: 'psx-error', key: `mcperr-${record.name}` }, `${record.name}: ${explain(record.error)}`));
-                }
-              }
-            }
-          }
-          if (poolRows.length > 0) {
-            details.push(h('div', { className: 'psx-note', key: 'pool-head' },
-              `Общий пул MCP на весь DSH (1 процесс на сервер): запущено ${poolRows.length}`));
-            for (const srv of poolRows) {
-              const chipClass = srv.status === 'connected' ? 'psx-chip psx-chip-ok'
-                : (srv.status === 'error' || srv.status === 'reconnecting') ? 'psx-chip psx-chip-warn' : 'psx-chip';
-              const targetKey = srv.key || srv.name;
-              const restarting = busy === `mcp:${targetKey}`;
-              details.push(h('div', { className: 'psx-pool-row', key: `pool-${targetKey}` },
-                h('div', { className: 'psx-pool-info' },
-                  h('span', { className: chipClass }, `${srv.name}: ${srv.status}`),
-                  h('span', { className: 'psx-note' }, `инструментов: ${srv.toolCount ?? 0} · чатов: ${srv.consumers ?? 0}`),
-                  srv.error ? h('span', { className: 'psx-error' }, explain(srv.error)) : null),
-                h('button', {
-                  className: 'psx-btn psx-btn-xs psx-btn-restart',
-                  type: 'button',
-                  disabled: restarting || busy === '*',
-                  title: `Перезапустить единый процесс MCP «${srv.name}» для всех чатов`,
-                  onClick: () => { void onRestartMcp(targetKey, srv.name); },
-                }, restarting ? 'Перезапуск…' : '↻ Перезапустить')));
-            }
-          }
-          if ((live?.pendingChangesCount ?? 0) > 0) {
-            details.push(h('div', { className: 'psx-pool-row', key: 'live-pending-rebuild' },
-              h('span', { className: 'psx-warn' },
-                `🔒 Кэш чата защищён: отложено до /compact изменений — ${live.pendingChangesCount} (активны в хвосте без потери квоты)`),
-              h('button', {
-                className: 'psx-btn psx-btn-xs psx-btn-rebuild',
-                type: 'button',
-                disabled: busy === 'rebuild-cache',
-                title: 'Принудительно пересобрать request.tools прямо сейчас (⚠️ на следующем сообщении в длинном чате 1 раз пересчитается кэш)',
-                onClick: () => { void onRebuildCache(live.sessionId); },
-              }, busy === 'rebuild-cache' ? 'Пересобираю…' : '🔄 Пересобрать кэш ⚠️')));
-          }
-          if (live?.skillError) details.push(h('div', { className: 'psx-error', key: 'live-skill-err' }, explain(live.skillError)));
-          body.push(h('div', { className: 'psx-live', key: 'live' }, h('div', { className: 'psx-note' }, liveText), ...details));
-          body.push(h('div', { className: 'psx-note', key: 'fetched' },
-            `Снимок состояния: ${fetched || '—'}. Файлы навыков могли измениться из IDE — нажмите «Перечитать и переподключить», чтобы увидеть их здесь.`));
-
-          body.push(h('div', { className: 'psx-note', key: 'manifest' },
-            `Список хранится в проекте: ${project.manifestPath}${project.exists ? '' : ' (файл появится после первого переключения)'}`));
-          body.push(h('div', { className: 'psx-note', key: 'hint' },
-            'Изменение подхватывают новые чаты сразу; уже открытые — при следующем запросе. MCP-инструменты видны модели как mcp__<сервер>__<инструмент>.'));
-        }
-      }
-
-      if (data && showSources) {
-        const sourceRowNodes = allSources.map(row => h('div', { className: 'psx-row', key: `src:${row.kind}:${row.path}` },
-          h('span', { className: 'psx-chip' }, row.kind === 'skills' ? 'скиллы' : 'плагины'),
-          h('div', { className: 'psx-body' }, h('div', { className: 'psx-path' }, row.path)),
-          h(FolderStatusSwitch, {
-            row,
-            busy: busy === `folder:${row.path}`,
-            onChange: value => { void setFolderStatus(row.path, value); },
-          }),
-          h('button', {
-            className: 'psx-btn',
-            type: 'button',
-            disabled: busy === `remove:${row.path}`,
-            title: 'Убрать папку из списка сканирования',
-            onClick: () => { void removeSource(row.path); },
-          }, 'Убрать')));
-        body.unshift(h('div', { className: 'psx-card', key: 'sources' },
-          h('div', { className: 'psx-row' },
-            h('div', { className: 'psx-body' },
-              h('div', { className: 'psx-name' }, 'Хранилища'),
-              h('div', { className: 'psx-desc' },
-                'Папки только для сканирования: переключатели — на плагинах и навыках внутри. Тумблер у папки задаёт статус, который получит НАЙДЕННЫЙ в ней плагин; уже найденные он не трогает.')),
-            h('button', {
-              className: 'psx-btn psx-btn-add',
-              type: 'button',
-              disabled: busy === 'add:store',
-              onClick: () => { void addSource('store'); },
-            }, busy === 'add:store' ? 'Открываю…' : '+ с плагинами'),
-            h('button', {
-              className: 'psx-btn psx-btn-add',
-              type: 'button',
-              disabled: busy === 'add:skills',
-              onClick: () => { void addSource('skills'); },
-            }, busy === 'add:skills' ? 'Открываю…' : '+ со скиллами'),
-            !project ? h('button', {
-              className: 'psx-btn psx-btn-add',
-              type: 'button',
-              onClick: () => setCreateOpen(true),
-            }, '+ Добавить MCP') : null),
-          ...(sourceRowNodes.length > 0 ? sourceRowNodes : [h('div', { className: 'psx-empty', key: 'nosrc' }, 'Папки не подключены.')]),
-          data.sourcesError ? h('div', { className: 'psx-error', style: { padding: '8px 14px' } }, data.sourcesError) : null,
-          data.global?.error ? h('div', { className: 'psx-error', style: { padding: '8px 14px' } }, data.global.error) : null,
-          data.stateWarning ? h('div', { className: 'psx-error', style: { padding: '8px 14px' } }, data.stateWarning) : null,
-          data.sourcesPath
-            ? h('div', { className: 'psx-note', style: { padding: '8px 14px', borderTop: '1px solid var(--dsw-alias-border-l1)' } },
-                `Список папок: ${data.sourcesPath}${data.global?.path ? `; переключатели: ${data.global.path}` : ''}${data.stateSource ? ` (профиль найден через ${data.stateSource})` : ''}`)
-            : null));
-      }
-
-      if (data && project && showSkills && (allSkills.length > 0 || activeTab === 'skills')) {
-        const skillCards = filteredSkills.map((row, index) => h(SkillRow, {
-          key: `skill:${row.root}:${row.name}`,
-          row,
-          index: index + 1,
-          view: project.skillView?.[row.name.toLowerCase()],
-          switchBusy: busy === `skill:${row.name}`,
-          marksBusy: busy === `marks:${row.name}`,
-          onProject: onSkillProject,
-          onGlobal: onSkillGlobal,
-          onMarks: onSkillMarks,
-        }));
-        body.push(h('div', { className: 'psx-section', key: 'skills' },
-          h('div', { className: 'psx-section-head' },
-            h('div', { className: 'psx-name' }, 'Отдельные навыки'),
-            h('div', { className: 'psx-desc' },
-              'Навыки из папок, подключённых как «скиллы». Включены сами: зелёная полоска слева — итог, навык работает в этом проекте. Переключатель и «Проект:» действуют только в DSH, а метки в файле пишутся в SKILL.md и их видят все программы, включая IDE.')),
-          ...(skillCards.length > 0
-            ? skillCards
-            : [h('div', { className: 'psx-empty', key: 'empty-skills' },
-                h('span', null, allSkills.length === 0 ? 'В подключённых папках отдельные навыки не найдены.' : 'По текущему фильтру навыков не найдено.'),
-                hasNarrowFilter ? h('button', { className: 'psx-btn psx-btn-xs', type: 'button', onClick: resetFilters }, 'Сбросить фильтры') : null)])));
-      }
-
-      const toasts = (error || notice) ? h('div', { className: 'psx-toast-layer', role: 'status', 'aria-live': 'polite' },
-        error ? h('div', { className: 'psx-error psx-banner' },
-          h('span', null, `⚠ ${error}`),
-          h('button', { className: 'psx-toast-close', type: 'button', 'aria-label': 'Закрыть', onClick: () => setError('') }, '✕')) : null,
-        notice ? h('div', { className: 'psx-ok psx-banner' },
-          h('span', null, `✓ ${notice}`),
-          h('button', { className: 'psx-toast-close', type: 'button', 'aria-label': 'Закрыть', onClick: () => setNotice('') }, '✕')) : null) : null;
-
-      const storeDirs = allSources.filter(r => r.kind === 'store').map(r => r.path);
-
-      return h('div', { className: 'psx-root' },
-        head,
-        h('div', { className: 'psx-content' }, ...body),
-        h(CreateMcpModal, {
-          open: createOpen,
-          storeDirs,
-          projectPath: project?.path ?? '',
-          defaultMcpMode: data?.global?.defaultMcpMode ?? 'brief',
-          onCreated: payload => {
-            commitPayload(payload);
-            setCreateOpen(false);
-            const info = payload?.created;
-            setNotice(info
-              ? `Набор «${info.setId}» создан (${info.setDir}) и подключён.`
-              : 'Новый MCP-набор создан и подключён.');
-          },
-          onClose: () => setCreateOpen(false),
-        }),
-        toasts);
-    }
-
-    function BrowserProjectsPanel(props) {
-      const ui = UiStore.useUiPrefs();
-      if (ui.panelView === 'classic') {
-        return h(ClassicProjectsPanel, props);
-      }
-      return h(UnifiedWebviewPanel, props);
-    }
-
-    function ProjectsPanel(props) {
-      if (props?.forceUnified === true) {
-        return h(UnifiedWebviewPanel, props);
-      }
-      if (typeof document === 'undefined' || props?.forceClassic === true) {
-        return h(ClassicProjectsPanel, props);
-      }
-      return h(BrowserProjectsPanel, props);
     }
 
 

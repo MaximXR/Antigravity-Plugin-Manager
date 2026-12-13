@@ -71,19 +71,23 @@
 
 ---
 
-### Этап 4. Подключение среды `DeepSeek Harness (DSH)` в `AI Skill & Plugin Manager Desktop` — `[ВЫПОЛНЕНО]`
+### Этап 4. Подключение среды `DeepSeek Harness (DSH)` в `AI Skill & Plugin Manager Desktop` (Read-Only Live View + 1-Click Installer) — `[ВЫПОЛНЕНО]`
 
-* **Новый сервисный адаптер `/services/dshAdapter.js`:**
-  - Автоматически находит корень профиля DSH (`%DSH_HOME%\profiles\web\project-sets` с fallback на `%USERPROFILE%\.dsh\profiles\web\project-sets`).
-  - Используя общие функции из `/services/shared-core/index.cjs`, читает и атомарно модифицирует:
+* **Сервисный адаптер [/services/dshAdapter.js](/services/dshAdapter.js):**
+  - `detectDshInstallation()` автоматически определяет наличие среды DeepSeek Harness (`%DSH_HOME%\profiles\web` или `%USERPROFILE%\.dsh\profiles\web`) и проверяет, подключён ли плагин `@maximxr/dsh-project-sets` в `package.json` (`dsh.profile.bundles` + `node_modules`).
+  - `installDshPluginToProfile()` реализует установку `@maximxr/dsh-project-sets` в профиль DSH в **1 клик** прямо из Desktop-приложения (как в режиме монорепозитория через NTFS Junction на `/dsh/`, так и из упакованного `.exe` через копирование встроенного `resources/dsh-plugin`).
+  - Используя общие функции из [/services/shared-core/index.cjs](/services/shared-core/index.cjs), читает (и внутри живого хоста DSH атомарно модифицирует):
     - `sources.json` (подключённые хранилища наборов `store` и навыков `skills` + политика для новых находок `newStatus: 'on' | 'off'`);
     - `global.json` (глобальные переключатели `sets`, `skills` и режимы MCP `mcpModes` / `defaultMcpMode`);
     - `<project>/.dsh/sets.json` (проектные переопределения `true | false | null` и проектные режимы MCP);
     - проектные правила `<project>/.agents/rules/*.md` и `AGENTS.md` по контракту `@local/dsh-agents-rules` (активны строго файлы с `trigger: always_on`, остальные честно маркируются как пропускаемые в DSH).
-* **Честная адаптация интерфейса в режиме `DSH`:**
-  - Скрываются неприменимые к `project-sets` вкладки (`Воркфлоу` и `Хуки`); остаются `⚡ Активное`, `Правила`, `Навыки`, `Плагины (Наборы)`, `MCP Серверы`.
-  - На карточках плагинов/наборов с MCP отображается селектор режима контекста DSH: **`Кратко (Brief)`** / **`Lazy`** / **`Полный (Eager)`**.
-  - При мутации конфигов на диске, если локальный сервер DSH запущен, выводится ненавязчивый индикатор о том, что в уже открытых диалогах DSH префикс-кэш защищён и изменения применятся после рескана / `/compact`.
+* **Разделение ролей между Desktop (`isDshReadOnlyMode() === true`) и нативной вкладкой внутри DSH (`isDshPluginHost === true`):**
+  - Поскольку живой процесс DeepSeek Harness держит состояние `ProjectSets`, пула `SharedMcpPool` и `AgentMcpRouter` в оперативной памяти (без polling-вотчеров диска ради архитектуры «мёртвого плагина» с нулевым фоновым расходом CPU), мутация JSON-файлов в обход хоста DSH не обновляла бы реактивно открытый UI DSH до ручного рескана.
+  - Поэтому в `AI Skill & Plugin Manager Desktop` вкладка **DeepSeek Harness** работает в кристально честном режиме **«Только просмотр» (Read-Only Live View)**:
+    1. Если DSH не установлен на ПК (`dshInstalled === false`) — выводится чистая информационная карточка без пустых списков и переключателей.
+    2. Если DSH установлен, но плагин `@maximxr/dsh-project-sets` не подключён (`pluginInstalled === false`) — выводится карточка настройки с кнопкой **`⚡ Установить плагин в профиль DSH`** в 1 клик и кнопкой открытия папки профиля.
+    3. Если плагин установлен (`pluginInstalled === true`) — отображается полный обзор плагинов/наборов, навыков, правил, MCP-серверов и подключённых папок **без единого тумблера или кнопки мутации** (доступны все кнопки инспекции: открытие папок, манифестов `SKILL.md` / `plugin.json` / `global.json` / `sources.json` / `.dsh/sets.json`, просмотр деталей плагина и переход на GitHub `↗`), верхняя плашка с кнопкой **`🚀 Переключить в DSH ↗`** и живой `fs.watch` в `/desktop/main.js`, автоматически обновляющий окно Desktop за ~150 мс при любом переключении внутри DSH.
+  - Внутри самого DeepSeek Harness (`UnifiedWebviewPanel`, `isDshPluginHost === true`) тот же общий интерфейс `/webview/` остаётся **на 100% интерактивным** и реактивно синхронизируется с хостом DSH.
 
 ---
 
@@ -94,7 +98,7 @@
   - Сборщик [/dsh/build.mjs](/dsh/build.mjs) (также вызываемый на `prepack` и из [/build-dsh.bat](/build-dsh.bat) / `build.bat [dsh|all]`) инкрементально синхронизирует `/services/`, `/locales/` и `/webview/` в `/dsh/vendor/` с изолированной CommonJS-границей `/dsh/vendor/package.json`, собирает `/dsh/client.js` и пакует готовый архив `/dist/maximxr-dsh-project-sets-<ver>.tgz`.
 * **Единый интерфейс `/webview/` внутри вкладки `main` DSH (`UnifiedWebviewPanel`):**
   - Серверный модуль [/dsh/host/webview-rpc.js](/dsh/host/webview-rpc.js) гидратирует общий `/webview/` (`GET /api/project-sets/webview-bundle`) и обрабатывает все IPC-команды менеджера (`POST /api/project-sets/rpc`) напрямую через живой экземпляр `ProjectSets` (мгновенный `rescan()`, синхронизация `SharedMcpPool`, `AgentMcpRouter`, открытие папок/файлов через безопасный `execFile` с `shell: false`, перемещение, создание и инлайн-редактирование метаданных).
-  - Клиентский компонент `UnifiedWebviewPanel` ([/dsh/src/components/panel.js](/dsh/src/components/panel.js)) монтирует `<iframe srcDoc>` в нормальном потоке `.psx-unified-host` (`width: 100%; height: 100%`), проверяет `ev.source === iframeRef.current?.contentWindow`, автоматически отслеживает смену активного чата/проекта DSH и открывает нативные модальные окна DSH (`ChatToolsModal` в `shell.overlay` по кнопке `⚡ Инструменты чата` и `CreateMcpModal` по кнопке `+ Добавить MCP`).
+  - Клиентский компонент `UnifiedWebviewPanel` ([/dsh/src/components/panel.js](/dsh/src/components/panel.js)) монтирует `<iframe srcDoc>` в нормальном потоке `.psx-unified-host` (`width: 100%; height: 100%`), проверяет `ev.source === iframeRef.current?.contentWindow`, автоматически отслеживает смену активного чата/проекта DSH и открывает нативные модальные окна DSH (`ChatToolsModal` в `shell.overlay` по кнопке `🔍 Инструменты чата` и `CreateMcpModal` по кнопке `+ MCP`). Старый дублирующий интерфейс `ClassicProjectsPanel` (`set-row.js`, `skill-row.js`) полностью удалён после создания контрольного Git-коммита, что сократило размер клиентского бандла `/dsh/client.js` с ~208 КБ до ~135 КБ.
 * **Живой переключатель двух тем (`Dual Theme Switcher`):**
   - Кнопка тулбара `🎨 Тема: Авто DSH` ↔ `🎨 Тема: Dark` (`#btn-dsh-theme-toggle` с фиксированной шириной Zero-CLS и сохранением `ui.panelTheme` в `global.json`) позволяет на лету переключаться между адаптивной темой DSH (`data-dsh-theme="dsh"`, транслирующей живые CSS-переменные `--dsw-alias-*` для светлой и тёмной темы DSH через `MutationObserver`) и фирменной тёмной палитрой менеджера (`data-dsh-theme="native"`).
 

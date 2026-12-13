@@ -194,6 +194,72 @@ describe('Multi-Environment & Shared Artifact Core Suite', () => {
     assert.strictEqual(savedMcp.mcpServers.demo.force_all_tools_eager, true);
   });
 
+  it('detects missing DSH / missing plugin in Desktop Read-Only mode and installs @maximxr/dsh-project-sets in 1 click', () => {
+    const missingHome = path.join(tempRoot, 'non-existent-dsh');
+    process.env.DSH_HOME = missingHome;
+    delete process.env.DSH_PROFILE_DIR;
+
+    // Case 1: DeepSeek Harness is not installed on the PC
+    const infoMissing = dshAdapter.detectDshInstallation();
+    assert.strictEqual(infoMissing.dshInstalled, false);
+    assert.strictEqual(infoMissing.pluginInstalled, false);
+
+    const snapMissing = dshAdapter.collectDshData([], { isDesktopHost: true });
+    assert.strictEqual(snapMissing.plugins.length, 0);
+    assert.strictEqual(snapMissing.dshStateInfo.dshInstalled, false);
+    assert.strictEqual(snapMissing.dshStateInfo.pluginInstalled, false);
+    assert.strictEqual(snapMissing.dshStateInfo.isReadOnlyHost, true);
+
+    // Case 2: DSH profile exists, even with leftover project-sets/sources.json, but plugin is NOT installed in package.json
+    const profileDir = path.join(missingHome, 'profiles', 'web');
+    const storeDir = path.join(tempRoot, 'ro-store');
+    fs.mkdirSync(path.join(profileDir, 'project-sets'), { recursive: true });
+    fs.mkdirSync(path.join(storeDir, 'sample-set'), { recursive: true });
+    fs.writeFileSync(
+      path.join(storeDir, 'sample-set', 'plugin.json'),
+      JSON.stringify({ name: 'sample-set', displayName: 'Sample Set' }, null, 2),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(profileDir, 'package.json'),
+      JSON.stringify({ name: 'dsh-profile-web', private: true, dependencies: {}, dsh: { profile: { bundles: [] } } }, null, 2),
+      'utf8'
+    );
+    dshAdapter.addDshSourceFolder(storeDir, 'plugins');
+
+    const infoNoPlugin = dshAdapter.detectDshInstallation();
+    assert.strictEqual(infoNoPlugin.dshInstalled, true);
+    assert.strictEqual(infoNoPlugin.pluginInstalled, false);
+
+    const snapNoPlugin = dshAdapter.collectDshData([], { isDesktopHost: true });
+    assert.strictEqual(snapNoPlugin.plugins.length, 0);
+    assert.strictEqual(snapNoPlugin.dshStateInfo.dshInstalled, true);
+    assert.strictEqual(snapNoPlugin.dshStateInfo.pluginInstalled, false);
+
+    // Case 3: 1-Click install of @maximxr/dsh-project-sets into the DSH profile
+    const installRes = dshAdapter.installDshPluginToProfile();
+    assert.strictEqual(installRes.success, true);
+
+    const infoInstalled = dshAdapter.detectDshInstallation();
+    assert.strictEqual(infoInstalled.dshInstalled, true);
+    assert.strictEqual(infoInstalled.pluginInstalled, true);
+    assert.strictEqual(infoInstalled.installedPackageName, '@maximxr/dsh-project-sets');
+
+    const profilePkg = JSON.parse(fs.readFileSync(path.join(profileDir, 'package.json'), 'utf8'));
+    assert.ok(profilePkg.dsh.profile.bundles.includes('@maximxr/dsh-project-sets'));
+    assert.ok(profilePkg.dependencies['@maximxr/dsh-project-sets']);
+
+    // Now Desktop Read-Only view sees the configured DSH sets, while live DSH host remains interactive
+    const snapDesktopRo = dshAdapter.collectDshData([], { isDesktopHost: true });
+    assert.strictEqual(snapDesktopRo.plugins.length, 1);
+    assert.strictEqual(snapDesktopRo.plugins[0].id, 'sample-set');
+    assert.strictEqual(snapDesktopRo.dshStateInfo.isReadOnlyHost, true);
+
+    const snapLiveDsh = dshAdapter.collectDshData([], { isDshPluginHost: true });
+    assert.strictEqual(snapLiveDsh.plugins.length, 1);
+    assert.strictEqual(snapLiveDsh.dshStateInfo.isReadOnlyHost, false);
+  });
+
   it('hydrates Left Environment Sidebar Rail in index.html without unreplaced placeholders', () => {
     const rawHtml = fs.readFileSync(path.join(__dirname, '..', '..', 'webview', 'index.html'), 'utf8');
     for (const lang of ['en', 'ru']) {

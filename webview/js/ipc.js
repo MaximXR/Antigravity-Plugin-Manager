@@ -169,10 +169,27 @@ function handleIncomingMessage(message) {
       }
       break;
 
+    case 'dshPluginInstalled':
+      dshJustInstalledNotice = true;
+      try { if (typeof renderEnvironmentSidebar === 'function') renderEnvironmentSidebar(); } catch (_) {}
+      try { if (typeof renderCurrentTab === 'function') renderCurrentTab(); } catch (_) {}
+      break;
+
     case 'error':
       document.body.classList.remove('loading');
       document.querySelectorAll('.refresh-spin-icon').forEach(icon => icon.classList.remove('rotating'));
       clearAllItemLoaders();
+      const dshInstallBtn = document.getElementById('btn-dsh-install-plugin');
+      if (dshInstallBtn) {
+        dshInstallBtn.disabled = false;
+        const lbl = dshInstallBtn.querySelector('.dsh-install-btn-label');
+        if (lbl) lbl.textContent = t('dshInstallPluginBtn', '⚡ Установить плагин в профиль DSH');
+      }
+      const dshErrBox = document.getElementById('dsh-setup-error-box');
+      if (dshErrBox && message.message) {
+        dshErrBox.textContent = '❌ ' + message.message;
+        dshErrBox.style.display = 'block';
+      }
       
       const dLoader = document.getElementById('detail-loader');
       const dSwitch = document.getElementById('detail-switch-container');

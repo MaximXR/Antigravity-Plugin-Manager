@@ -1,6 +1,6 @@
 /**
- * Constants, safe Cordis service accessors, junction-aware path helpers,
- * and user-friendly error explanations for `@maximxr/dsh-project-sets`.
+ * Constants, safe Cordis service accessors, and session/workspace helpers
+ * for `@maximxr/dsh-project-sets`.
  */
 const PACKAGE_NAME = '@maximxr/dsh-project-sets';
 const PANEL_ID = 'project-sets';
@@ -14,22 +14,7 @@ const DEFAULT_UI_PREFS = Object.freeze({
   showSidebarMenuItem: true,
   autoRebuild24h: true,
   panelTheme: 'dsh',
-  panelView: 'unified',
 });
-
-const SKILL_LABELS = {
-  name: 'навык',
-  on: 'навык работает',
-  off: 'навык не работает',
-  kindWhy: 'так решает встроенное умолчание: навыки из подключённых папок включаются сами',
-};
-
-const SET_LABELS = {
-  name: 'набор',
-  on: 'набор подключён',
-  off: 'набор не подключён',
-  kindWhy: 'так решает встроенное умолчание: наборы включаются вручную',
-};
 
 const PANEL_TITLES = {
   ru: 'Плагины проекта',
@@ -48,42 +33,6 @@ function formatBytesCompact(bytes) {
   const n = Number(bytes) || 0;
   if (n < 1024) return `${n} Б`;
   return `${(n / 1024).toFixed(1)} КБ`;
-}
-
-function describeMcpModeVerdict(modeView) {
-  if (!modeView) {
-    return { label: 'итог: Кратко (умолч.)', tone: 'idle', title: 'Режим загрузки MCP-инструментов по умолчанию' };
-  }
-  const effName = MCP_MODE_NAMES[modeView.effective] ?? modeView.effective;
-  if (modeView.source === 'project') {
-    return {
-      label: `итог: ${effName} (проект)`,
-      tone: modeView.effective === 'eager' ? 'warn' : 'idle',
-      title: `Для этого проекта явно выбран режим «${effName}»`,
-    };
-  }
-  if (modeView.source === 'global') {
-    return {
-      label: `итог: ${effName} (глоб.)`,
-      tone: modeView.effective === 'eager' ? 'warn' : 'idle',
-      title: `Глобально для этого набора выбран режим «${effName}»`,
-    };
-  }
-  if (modeView.source === 'file') {
-    const toolsHint = Array.isArray(modeView.eagerTools) && modeView.eagerTools.length > 0
-      ? `: ${modeView.eagerTools.join(', ')}`
-      : '';
-    return {
-      label: `итог: ${effName} (файл)`,
-      tone: 'idle',
-      title: `Берётся из mcp_config.json самого плагина${toolsHint}`,
-    };
-  }
-  return {
-    label: `итог: ${effName} (умолч.)`,
-    tone: 'idle',
-    title: `В mcp_config.json режим не задан — используется глобальное умолчание «${effName}»`,
-  };
 }
 
 function service(ctx, name) {
@@ -120,20 +69,6 @@ function panelTitleOf(ctx) {
     return PANEL_TITLES.ru;
   } catch {
     return PANEL_TITLES.ru;
-  }
-}
-
-function formatSnapshotTime(ctx) {
-  let tag = 'ru-RU';
-  try {
-    const raw = String(service(ctx, 'locale')?.getSnapshot?.()?.locale ?? 'ru').toLowerCase();
-    if (raw.startsWith('zh')) tag = 'zh-CN';
-    else if (raw.startsWith('en')) tag = 'en-US';
-  } catch {}
-  try {
-    return new Date().toLocaleTimeString(tag);
-  } catch {
-    return '';
   }
 }
 
@@ -260,20 +195,6 @@ function samePath(left, right) {
   return normalizePathCompare(left) === normalizePathCompare(right);
 }
 
-function projectMatches(item, candidatePath, activeSessionId) {
-  if (!item) return false;
-  if (candidatePath) {
-    if (samePath(item.path, candidatePath)) return true;
-    if (Array.isArray(item.rawPaths) && item.rawPaths.some(raw => samePath(raw, candidatePath))) {
-      return true;
-    }
-  }
-  if (activeSessionId && Array.isArray(item.sessionIds) && item.sessionIds.includes(activeSessionId)) {
-    return true;
-  }
-  return false;
-}
-
 function workspacePathsKey(ctx) {
   try {
     const items = service(ctx, 'workspaces')?.list?.getSnapshot?.()?.items ?? [];
@@ -284,12 +205,4 @@ function workspacePathsKey(ctx) {
   } catch {
     return '';
   }
-}
-
-function explain(text) {
-  const raw = typeof text === 'string' ? text : String(text ?? '');
-  if (/already in use|already registered in this scope/.test(raw)) {
-    return `${raw} — имя уже занято глобальным сервером или прежним подключением. Нажмите «Перечитать и переподключить», а если не помогло, закройте и снова откройте этот чат.`;
-  }
-  return raw;
 }

@@ -325,3 +325,24 @@ function restartDshMcpServer(serverKey) {
   vscode.postMessage({ command: 'dshRestartMcp', server: serverKey });
 }
 window.restartDshMcpServer = restartDshMcpServer;
+
+function openDshExternalUi() {
+  vscode.postMessage({ command: 'openDshUi' });
+}
+window.openDshExternalUi = openDshExternalUi;
+
+function installDshPluginFromDesktop(btnEl) {
+  if (btnEl) {
+    btnEl.disabled = true;
+    const lbl = btnEl.querySelector('.dsh-install-btn-label');
+    if (lbl) lbl.textContent = t('dshInstallingPluginBtn', '⏳ Установка плагина…');
+    else btnEl.textContent = t('dshInstallingPluginBtn', '⏳ Установка плагина…');
+  }
+  const errEl = document.getElementById('dsh-setup-error-box');
+  if (errEl) {
+    errEl.style.display = 'none';
+    errEl.textContent = '';
+  }
+  vscode.postMessage({ command: 'installDshPlugin' });
+}
+window.installDshPluginFromDesktop = installDshPluginFromDesktop;

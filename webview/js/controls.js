@@ -15,6 +15,13 @@ function renderAntigravityProjectsSelector() {
   const select = document.getElementById('antigravity-project-select');
   if (!container || !select) return;
 
+  if (typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode()) {
+    if (!dshStateInfo || !dshStateInfo.dshInstalled || !dshStateInfo.pluginInstalled) {
+      container.style.display = 'none';
+      return;
+    }
+  }
+
   const hasNative = antigravityProjectsList && antigravityProjectsList.length > 0;
   const hasCustom = customFoldersList && customFoldersList.length > 0;
 
@@ -296,6 +303,7 @@ function renderConnectedFolders() {
     return !cf.workspaceRoot || normalizePathStr(cf.workspaceRoot) === normalizePathStr(wsRoot);
   });
 
+  const isDshRO = typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode();
   const renderChipsHtml = (list) => {
     return list.map(cf => {
       const isPlugin = cf.type === 'plugin' || cf.type === 'plugins';
@@ -313,19 +321,25 @@ function renderConnectedFolders() {
             <span class="repo-chip-icon">${typeIcon}</span>
             <span class="repo-chip-name">${escapeHtml(folderName)}</span>
             <span class="repo-chip-path">${escapeHtml(folderPath)}</span>
-            <button class="repo-chip-replace-btn" title="${t('replaceFolderTitle', 'Выбрать новую папку для замены')}" onclick="event.stopPropagation(); replaceConnectedFolder('${escapeQuotes(cf.sourceFile || '')}', '${escapeQuotes(cf.configuredPath || folderPath)}', '${escapeQuotes(cf.workspaceRoot || '')}')">
-              <span>↺ ${t('replaceFolder', 'Заменить')}</span>
-            </button>
-            <button class="repo-chip-disconnect" title="${t('disconnect', 'Disconnect')}" onclick="event.stopPropagation(); disconnectFolder('${escapeQuotes(cf.sourceFile || '')}', '${escapeQuotes(cf.configuredPath || folderPath)}')">×</button>
+            ${!isDshRO ? `
+              <button class="repo-chip-replace-btn" title="${t('replaceFolderTitle', 'Выбрать новую папку для замены')}" onclick="event.stopPropagation(); replaceConnectedFolder('${escapeQuotes(cf.sourceFile || '')}', '${escapeQuotes(cf.configuredPath || folderPath)}', '${escapeQuotes(cf.workspaceRoot || '')}')">
+                <span>↺ ${t('replaceFolder', 'Заменить')}</span>
+              </button>
+              <button class="repo-chip-disconnect" title="${t('disconnect', 'Disconnect')}" onclick="event.stopPropagation(); disconnectFolder('${escapeQuotes(cf.sourceFile || '')}', '${escapeQuotes(cf.configuredPath || folderPath)}')">×</button>
+            ` : ''}
           </div>
         `;
       }
 
       const badgeClass = isPlugin ? 'badge-global' : 'badge-workspace';
       const chipTooltip = `${t('clickToOpenFolder', 'Click to open folder in File Explorer')}: ${folderPath} (${typeLabel})`;
-      const dshNewPill = (activeRuntimeTarget === 'dsh' && cf.dshNewStatus !== undefined)
-        ? `<button type="button" class="repo-chip-dsh-newstatus ${cf.dshNewStatus ? 'is-on' : ''}" title="DSH newStatus" onclick="event.stopPropagation(); toggleDshSourceNewStatus('${escapeQuotes(folderPath)}', ${cf.dshNewStatus ? 'false' : 'true'})">${cf.dshNewStatus ? escapeHtml(t('dshFolderNewStatusOn', 'новые: вкл')) : escapeHtml(t('dshFolderNewStatusOff', 'новые: выкл'))}</button>`
-        : '';
+      let dshNewPill = '';
+      if (activeRuntimeTarget === 'dsh' && cf.dshNewStatus !== undefined) {
+        const newStatusLabel = cf.dshNewStatus ? escapeHtml(t('dshFolderNewStatusOn', 'новые: вкл')) : escapeHtml(t('dshFolderNewStatusOff', 'новые: выкл'));
+        dshNewPill = isDshRO
+          ? `<span class="repo-chip-dsh-newstatus ${cf.dshNewStatus ? 'is-on' : ''} is-readonly">${newStatusLabel}</span>`
+          : `<button type="button" class="repo-chip-dsh-newstatus ${cf.dshNewStatus ? 'is-on' : ''}" title="DSH newStatus" onclick="event.stopPropagation(); toggleDshSourceNewStatus('${escapeQuotes(folderPath)}', ${cf.dshNewStatus ? 'false' : 'true'})">${newStatusLabel}</button>`;
+      }
 
       return `
         <div class="repo-chip" title="${escapeHtml(chipTooltip)}" onclick="openConnectedFolder('${escapeQuotes(folderPath)}')">
@@ -334,7 +348,7 @@ function renderConnectedFolders() {
           <span class="repo-chip-name">${escapeHtml(folderName)}</span>
           <span class="repo-chip-path">${escapeHtml(folderPath)}</span>
           ${dshNewPill}
-          <button class="repo-chip-disconnect" title="${t('disconnect', 'Disconnect')}" onclick="event.stopPropagation(); disconnectFolder('${escapeQuotes(cf.sourceFile || '')}', '${escapeQuotes(cf.configuredPath || folderPath)}')">×</button>
+          ${!isDshRO ? `<button class="repo-chip-disconnect" title="${t('disconnect', 'Disconnect')}" onclick="event.stopPropagation(); disconnectFolder('${escapeQuotes(cf.sourceFile || '')}', '${escapeQuotes(cf.configuredPath || folderPath)}')">×</button>` : ''}
         </div>
       `;
     }).join('');
@@ -522,6 +536,7 @@ function switchEnvironmentTarget(target) {
   if (!target || target === activeRuntimeTarget) return;
   activeRuntimeTarget = target;
   activePluginId = null;
+  dshJustInstalledNotice = false;
   document.body.classList.add('loading');
   renderEnvironmentSidebar();
   vscode.postMessage({
@@ -536,12 +551,18 @@ function renderEnvironmentSidebar() {
   const noteStrip = document.getElementById('env-context-note-strip');
   const noteBadge = document.getElementById('env-context-note-badge');
   const noteText = document.getElementById('env-context-note-text');
+  const openDshBtn = document.getElementById('btn-open-dsh-external');
 
   const isDsh = activeRuntimeTarget === 'dsh';
+  const isDshRO = typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode();
+  const dshInstalled = Boolean(dshStateInfo && dshStateInfo.dshInstalled);
+  const dshPluginInstalled = Boolean(dshStateInfo && dshStateInfo.pluginInstalled);
+  const dshReady = !isDshRO || (dshInstalled && dshPluginInstalled);
 
   if (!isDesktopHost) {
     if (rail) rail.style.display = 'none';
     if (noteStrip) noteStrip.style.display = 'none';
+    if (openDshBtn) openDshBtn.style.display = 'none';
     document.body.classList.remove('has-env-rail');
   } else {
     document.body.classList.add('has-env-rail');
@@ -569,20 +590,50 @@ function renderEnvironmentSidebar() {
     });
 
     if (noteStrip && noteBadge && noteText) {
-      noteStrip.style.display = 'flex';
+      noteStrip.style.display = (!activePluginId || isDshRO) ? 'flex' : 'none';
       noteStrip.classList.toggle('is-dsh', isDsh);
-      if (isDsh) {
+      if (isDshRO) {
+        noteBadge.textContent = '🐋 ' + t('envTargetDsh', 'DeepSeek Harness') + ' · ' + t('dshReadOnlyBadge', 'Только просмотр');
+        if (!dshInstalled) {
+          noteText.textContent = t('dshNotInstalledTitle', 'Среда DeepSeek Harness не обнаружена');
+        } else if (!dshPluginInstalled) {
+          noteText.textContent = t('dshPluginMissingTitle', 'Плагин @maximxr/dsh-project-sets не установлен в DSH');
+        } else if (dshJustInstalledNotice) {
+          noteText.textContent = t('dshInstallDoneBanner', '✓ Плагин @maximxr/dsh-project-sets установлен! Перезапустите DeepSeek Harness.');
+        } else {
+          noteText.textContent = t('dshReadOnlyBannerText', 'Автообновляемый обзор состояния DSH. Переключение плагинов, навыков и режимов MCP выполняется прямо в интерфейсе DeepSeek Harness.');
+        }
+        if (openDshBtn) {
+          openDshBtn.style.display = dshInstalled ? 'inline-flex' : 'none';
+        }
+      } else if (isDsh) {
         noteBadge.textContent = '🐋 ' + t('envTargetDsh', 'DeepSeek Harness');
         noteText.textContent = t('envDshActiveBanner', 'Среда DSH: управление project-sets (sources.json, global.json, .dsh/sets.json). В открытых чатах DSH префикс-кэш защищён до /compact или рескана.');
+        if (openDshBtn) openDshBtn.style.display = 'none';
       } else if (activeRuntimeTarget === 'ide') {
         noteBadge.textContent = '💻 ' + t('envTargetIde', 'IDE Antigravity');
         noteText.textContent = t('envAgySharedNote', 'Подключённые библиотеки (plugins.json / skills.json) и проектные .agents/ общие для Antigravity 2.0 и IDE; встроенные плагины и config.json / plugin.json индивидуальны.');
+        if (openDshBtn) openDshBtn.style.display = 'none';
       } else {
         noteBadge.textContent = '🪐 ' + t('envTargetDesktop', 'Antigravity 2.0');
         noteText.textContent = t('envAgySharedNote', 'Подключённые библиотеки (plugins.json / skills.json) и проектные .agents/ общие для Antigravity 2.0 и IDE; встроенные плагины и config.json / plugin.json индивидуальны.');
+        if (openDshBtn) openDshBtn.style.display = 'none';
       }
     }
   }
+
+  // Hide main tabs/toolbar/stats when Desktop DSH is not installed or plugin is missing
+  const hideDshChrome = Boolean(isDshRO && !dshReady);
+  const tabsLeftGroup = document.querySelector('.tabs-left-group');
+  const navControlsRow = document.querySelector('.nav-controls-row');
+  const navSearchRow = document.querySelector('.nav-search-row');
+  const configReposSection = document.getElementById('config-repos-section');
+  const statsBlock = document.getElementById('stats-block');
+  if (tabsLeftGroup) tabsLeftGroup.style.display = hideDshChrome ? 'none' : '';
+  if (navControlsRow) navControlsRow.style.display = hideDshChrome ? 'none' : '';
+  if (navSearchRow) navSearchRow.style.display = hideDshChrome ? 'none' : '';
+  if (configReposSection) configReposSection.style.display = hideDshChrome ? 'none' : '';
+  if (statsBlock) statsBlock.style.display = hideDshChrome ? 'none' : '';
 
   // Adapt tabs & stat boxes for DSH (where Workflows & Hooks do not exist in project-sets)
   const wfTab = document.getElementById('tab-btn-workflows');
@@ -597,16 +648,22 @@ function renderEnvironmentSidebar() {
 
   const liveBtn = document.getElementById('btn-live-context-toolbar');
   const softBtn = document.getElementById('btn-soft-apply-toolbar');
+  const chkUpdatesBtn = document.getElementById('btn-check-updates');
+  const globalConnectBtn = document.getElementById('btn-connect-menu-global');
   const projConnectBtn = document.getElementById('btn-connect-menu-project');
+  const createModalBtn = document.getElementById('btn-open-create-modal');
   if (liveBtn) liveBtn.style.display = isDsh ? 'none' : 'inline-flex';
   if (softBtn) softBtn.style.display = isDsh ? 'none' : 'inline-flex';
+  if (chkUpdatesBtn) chkUpdatesBtn.style.display = isDsh ? 'none' : 'inline-flex';
+  if (globalConnectBtn) globalConnectBtn.style.display = isDshRO ? 'none' : '';
   if (projConnectBtn) projConnectBtn.style.display = isDsh ? 'none' : '';
+  if (createModalBtn && isDshRO) createModalBtn.style.display = 'none';
 
   // DSH Default MCP mode selector & live DSH Plugin Host toolbar actions
   const dshDefMcpWrap = document.getElementById('dsh-default-mcp-wrap');
   const dshDefMcpSelect = document.getElementById('dsh-default-mcp-select');
-  if (dshDefMcpWrap) dshDefMcpWrap.style.display = isDsh ? 'inline-flex' : 'none';
-  if (isDsh && dshDefMcpSelect && dshStateInfo && dshStateInfo.defaultMcpMode) {
+  if (dshDefMcpWrap) dshDefMcpWrap.style.display = (isDsh && !isDshRO) ? 'inline-flex' : 'none';
+  if (isDsh && !isDshRO && dshDefMcpSelect && dshStateInfo && dshStateInfo.defaultMcpMode) {
     dshDefMcpSelect.value = dshStateInfo.defaultMcpMode;
   }
 

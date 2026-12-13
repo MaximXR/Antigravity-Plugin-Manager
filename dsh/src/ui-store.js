@@ -19,9 +19,6 @@ const UiStore = (() => {
       panelTheme: src.panelTheme === 'native' || src.panelTheme === 'dsh'
         ? src.panelTheme
         : (fallback.panelTheme === 'native' ? 'native' : 'dsh'),
-      panelView: src.panelView === 'classic' || src.panelView === 'unified'
-        ? src.panelView
-        : (fallback.panelView === 'classic' ? 'classic' : 'unified'),
     };
   }
 
@@ -31,8 +28,7 @@ const UiStore = (() => {
       && a.showModelMenuOption === b.showModelMenuOption
       && a.showSidebarMenuItem === b.showSidebarMenuItem
       && a.autoRebuild24h === b.autoRebuild24h
-      && a.panelTheme === b.panelTheme
-      && a.panelView === b.panelView;
+      && a.panelTheme === b.panelTheme;
   }
 
   function sameBadge(a, b) {
@@ -69,7 +65,6 @@ const UiStore = (() => {
       if (prefs.showSidebarMenuItem !== DEFAULT_UI_PREFS.showSidebarMenuItem) sparse.showSidebarMenuItem = prefs.showSidebarMenuItem;
       if (prefs.autoRebuild24h !== DEFAULT_UI_PREFS.autoRebuild24h) sparse.autoRebuild24h = prefs.autoRebuild24h;
       if (prefs.panelTheme !== DEFAULT_UI_PREFS.panelTheme) sparse.panelTheme = prefs.panelTheme;
-      if (prefs.panelView !== DEFAULT_UI_PREFS.panelView) sparse.panelView = prefs.panelView;
       if (Object.keys(sparse).length === 0) localStorage.removeItem(UI_PREFS_LS_KEY);
       else localStorage.setItem(UI_PREFS_LS_KEY, JSON.stringify(sparse));
     } catch {}
@@ -169,7 +164,7 @@ const UiStore = (() => {
     const optimistic = normalizeUiPrefs(patch, uiPrefs);
     applyUiPrefs(optimistic);
     const payload = await writeUiPrefsRequest(optimistic);
-    if (payload?.ui) applyUiPrefs({ ...payload.ui, panelTheme: payload.ui.panelTheme || 'dsh', panelView: payload.ui.panelView || 'unified' });
+    if (payload?.ui) applyUiPrefs({ ...payload.ui, panelTheme: payload.ui.panelTheme || 'dsh' });
     return payload;
   }
 

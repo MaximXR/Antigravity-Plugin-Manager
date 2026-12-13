@@ -268,18 +268,19 @@
       </div>
     </div>
 
+    <!-- Active Environment Context Note Strip (Desktop Multi-Environment) -->
+    <div class="env-context-note-strip" id="env-context-note-strip" style="display: none;">
+      <span class="env-context-note-badge" id="env-context-note-badge">Antigravity 2.0</span>
+      <span class="env-context-note-text" id="env-context-note-text"></span>
+      <button type="button" class="btn btn-primary btn-sm env-dsh-open-btn" id="btn-open-dsh-external" style="display: none;" onclick="openDshExternalUi()" title="{{dshOpenExternalTipEsc}}">{{dshOpenExternalBtn}}</button>
+    </div>
+
     <!-- Main view top section (header, storage, stats, conflicts) -->
     <div id="main-view-top">
       <header style="display: none;">
         <h1>{{title}}</h1>
         <p class="subtitle">{{subtitle}}</p>
       </header>
-
-      <!-- Active Environment Context Note Strip (Desktop Multi-Environment) -->
-      <div class="env-context-note-strip" id="env-context-note-strip" style="display: none;">
-        <span class="env-context-note-badge" id="env-context-note-badge">Antigravity 2.0</span>
-        <span class="env-context-note-text" id="env-context-note-text"></span>
-      </div>
 
       <div class="glass-card config-repos-section" id="config-repos-section">
         <div class="config-repos-main-header" onclick="toggleConfigReposSection()" style="cursor: pointer; user-select: none;" title="{{toggleCategory}}">

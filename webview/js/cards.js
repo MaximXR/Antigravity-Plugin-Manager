@@ -518,6 +518,14 @@ function renderDshMcpModeRowHtml(p) {
     if (m === 'per-tool') return 'per-tool';
     return t('dshMcpModeBrief', 'Кратко (визитка)');
   };
+  if (typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode()) {
+    return `
+      <div class="dsh-mcp-mode-row is-readonly">
+        <span class="dsh-mcp-mode-label">${t('dshMcpContextLabel', 'Контекст MCP:')}</span>
+        <span class="res-tag active" style="font-size: 10px; padding: 2px 7px;">${escapeHtml(modeLabelOf(mv.effective || 'brief'))}</span>
+      </div>
+    `;
+  }
   const baseStr = mv.fileMode ? ('файл: ' + modeLabelOf(mv.fileMode)) : modeLabelOf(mv.defaultMode || 'brief');
   const autoText = t('dshMcpModeAuto', 'Авто ({base})').replace('{base}', baseStr);
   const globalVal = mv.global || 'auto';
@@ -564,9 +572,10 @@ function renderPluginCard(p, idx) {
   const hasHooks = hooksCount > 0;
   const hasSidecars = sidecarsCount > 0;
   const isBuiltinPlugin = Boolean(p.isBuiltin || p.source === 'builtin');
+  const isDshRO = typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode();
 
   let projectOverrideHtml = '';
-  if (workspaceFoldersList.length > 0 && !p.isLocal && !isBuiltinPlugin && p.physicalPath) {
+  if (!isDshRO && workspaceFoldersList.length > 0 && !p.isLocal && !isBuiltinPlugin && p.physicalPath) {
     const currentWs = getActiveWorkspaceRoot();
     const overrideState = p.projectOverride || (p.projectActive === true ? 'enabled' : (p.projectActive === false ? 'disabled' : 'none'));
     const isAuto = overrideState === 'none';
@@ -617,7 +626,7 @@ function renderPluginCard(p, idx) {
   }
   const repoInfo = resolveItemRepoUrl(p);
   const updateInfo = updatesData && updatesData.updates ? updatesData.updates[p.id] : null;
-  const hasUpdate = updateInfo && updateInfo.hasUpdate;
+  const hasUpdate = !isDshRO && updateInfo && updateInfo.hasUpdate;
 
   return `
     <div class="glass-card plugin-card ${getCardStateClass(p)}">
@@ -676,7 +685,9 @@ function renderPluginCard(p, idx) {
             </button>
           </div>
           <div class="card-actions-middle">
-            ${p.isLocal ? `
+            ${isDshRO ? `
+              <span class="card-badge-status" title="${escapeQuotes(t('dshReadOnlyBannerText', ''))}">🔒 DSH</span>
+            ` : (p.isLocal ? `
               <span class="card-badge-status">Workspace</span>
             ` : (isBuiltinPlugin && p.canToggleGlobal === false ? `
               <span class="card-badge-status">${t('badgeBuiltin', 'Built-in')}</span>
@@ -690,10 +701,10 @@ function renderPluginCard(p, idx) {
               <div id="loader-${p.id}" style="display: none; padding-right: 6px;">
                 <div class="spinner-small"></div>
               </div>
-            `)}
+            `))}
           </div>
           <div class="card-actions-bottom">
-            ${!isBuiltinPlugin && !p.isProtected ? `
+            ${!isDshRO && !isBuiltinPlugin && !p.isProtected ? `
               <button class="card-action-btn plugin-move-btn" title="${t('move', 'Move')}" onclick="moveItem('${p.id}', 'plugin', null, ${p.isEnabled}, ${p.isLocal ? 'true' : 'false'}, '${escapeQuotes(p.physicalPath)}')">
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <polyline points="17 8 21 12 17 16"></polyline>
@@ -862,19 +873,21 @@ function renderRuleCard(r, idx) {
                   </svg>
                 </button>
               ` : ''}
-              <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveItem('${r.id}', 'rule', '${r.pluginId || ''}', true, ${r.isWorkspace ? 'true' : 'false'}, '${escapeQuotes(r.physicalPath)}')">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <polyline points="17 8 21 12 17 16"></polyline>
-                  <line x1="3" y1="12" x2="21" y2="12"></line>
-                </svg>
-              </button>
-              ${!r.isPlugin ? `
-                <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteItem('rule', '${r.id}', '${escapeQuotes(r.displayName || r.name)}', '${escapeQuotes(r.physicalPath)}')">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
-                    <polyline points="3 6 5 6 21 6"></polyline>
-                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+              ${!(typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode()) ? `
+                <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveItem('${r.id}', 'rule', '${r.pluginId || ''}', true, ${r.isWorkspace ? 'true' : 'false'}, '${escapeQuotes(r.physicalPath)}')">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="17 8 21 12 17 16"></polyline>
+                    <line x1="3" y1="12" x2="21" y2="12"></line>
                   </svg>
                 </button>
+                ${!r.isPlugin ? `
+                  <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteItem('rule', '${r.id}', '${escapeQuotes(r.displayName || r.name)}', '${escapeQuotes(r.physicalPath)}')">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
+                      <polyline points="3 6 5 6 21 6"></polyline>
+                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                    </svg>
+                  </button>
+                ` : ''}
               ` : ''}
             ` : ''}
           </div>
@@ -901,6 +914,7 @@ window.renderRuleCard = renderRuleCard;
 
 function renderSkillFileMarksRowHtml(s) {
   if (!s || s.isBuiltin || s.isProtected || !s.physicalPath) return '';
+  if (typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode()) return '';
   const modelChecked = !s.disableModelInvocation;
   const userChecked = s.userInvocable !== false;
   return `
@@ -924,9 +938,10 @@ window.renderSkillFileMarksRowHtml = renderSkillFileMarksRowHtml;
 function renderSkillCard(s, idx) {
   const scopeBadge = getScopeBadgeHtml(s);
   const repoInfo = resolveItemRepoUrl(s);
+  const isDshRO = typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode();
 
   let skillProjectOverrideHtml = '';
-  if (workspaceFoldersList.length > 0 && !s.isLocal && !s.isBuiltin && !s.isPlugin && s.physicalPath) {
+  if (!isDshRO && workspaceFoldersList.length > 0 && !s.isLocal && !s.isBuiltin && !s.isPlugin && s.physicalPath) {
     const currentWs = getActiveWorkspaceRoot();
     const skillName = s.rawId || s.id || (s.name || '');
     const overrideState = s.projectOverride || (s.projectActive === true ? 'enabled' : (s.projectActive === false ? 'disabled' : 'none'));
@@ -1007,6 +1022,8 @@ function renderSkillCard(s, idx) {
               <span class="card-badge-status">${t('badgeBuiltin', 'Built-in')}</span>
             ` : (s.isPlugin ? `
               <span class="card-badge-status">${t('tabPlugins', 'Plugin')}</span>
+            ` : (isDshRO ? `
+              <span class="card-badge-status" title="${escapeQuotes(t('dshReadOnlyBannerText', ''))}">🔒 DSH</span>
             ` : (s.isLocal ? `
               <span class="card-badge-status">Workspace</span>
             ` : `
@@ -1019,7 +1036,7 @@ function renderSkillCard(s, idx) {
               <div id="loader-${s.id}" style="display: none; padding-right: 6px;">
                 <div class="spinner-small"></div>
               </div>
-            `))}
+            `)))}
           </div>
           <div class="card-actions-bottom">
             ${!s.isBuiltin ? `
@@ -1030,19 +1047,21 @@ function renderSkillCard(s, idx) {
                   </svg>
                 </button>
               ` : ''}
-              <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveItem('${s.id}', 'skill', '${s.pluginId || ''}', ${s.isEnabled ? 'true' : 'false'}, ${s.isLocal ? 'true' : 'false'}, '${escapeQuotes(s.physicalPath)}')">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <polyline points="17 8 21 12 17 16"></polyline>
-                  <line x1="3" y1="12" x2="21" y2="12"></line>
-                </svg>
-              </button>
-              ${!s.isPlugin ? `
-                <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteItem('skill', '${s.id}', '${escapeQuotes(s.displayName)}', '${escapeQuotes(s.physicalPath)}')">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
-                    <polyline points="3 6 5 6 21 6"></polyline>
-                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+              ${!isDshRO ? `
+                <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveItem('${s.id}', 'skill', '${s.pluginId || ''}', ${s.isEnabled ? 'true' : 'false'}, ${s.isLocal ? 'true' : 'false'}, '${escapeQuotes(s.physicalPath)}')">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="17 8 21 12 17 16"></polyline>
+                    <line x1="3" y1="12" x2="21" y2="12"></line>
                   </svg>
                 </button>
+                ${!s.isPlugin ? `
+                  <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteItem('skill', '${s.id}', '${escapeQuotes(s.displayName)}', '${escapeQuotes(s.physicalPath)}')">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
+                      <polyline points="3 6 5 6 21 6"></polyline>
+                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                    </svg>
+                  </button>
+                ` : ''}
               ` : ''}
             ` : ''}
           </div>
@@ -1266,15 +1285,17 @@ function renderMcpCard(m, idx) {
               <span class="card-badge-status">${t('protected', 'Protected')}</span>
             ` : (m.isPlugin ? `
               <span class="card-badge-status">${t('tabPlugins', 'Plugin')}</span>
+            ` : ((typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode()) ? `
+              <span class="card-badge-status">🔒 DSH</span>
             ` : `
               <label class="switch">
                 <input type="checkbox" ${m.enabled !== false ? 'checked' : ''} onchange="toggleMcpServer('${escapeQuotes(m.physicalPath)}', '${escapeQuotes(m.name)}', this.checked)">
                 <span class="slider"></span>
               </label>
-            `)}
+            `))}
           </div>
           <div class="card-actions-bottom">
-            ${!m.isProtected && !m.isPlugin ? `
+            ${!m.isProtected && !m.isPlugin && !(typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode()) ? `
               <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveMcpServer('${escapeQuotes(m.name)}', '${escapeQuotes(m.physicalPath)}')">
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <polyline points="17 8 21 12 17 16"></polyline>
@@ -1383,17 +1404,75 @@ function renderHookCard(h, idx) {
 }
 window.renderHookCard = renderHookCard;
 
+function renderDshDesktopSetupCardHtml() {
+  const dshInstalled = Boolean(dshStateInfo && dshStateInfo.dshInstalled);
+  const profileDir = (dshStateInfo && dshStateInfo.profileDir) || '~/.dsh/profiles/web';
+
+  if (!dshInstalled) {
+    return `
+      <div class="dsh-setup-card is-missing-dsh">
+        <div class="dsh-setup-icon" aria-hidden="true">🐋</div>
+        <h3 class="dsh-setup-title">${escapeHtml(t('dshNotInstalledTitle', 'Среда DeepSeek Harness не обнаружена'))}</h3>
+        <p class="dsh-setup-desc">${escapeHtml(t('dshNotInstalledDesc', 'На этом компьютере не найден профиль DeepSeek Harness (~/.dsh/profiles/web). Установите DeepSeek Harness, чтобы подключить плагин управления контекстом в 1 клик.'))}</p>
+        <div class="dsh-setup-path-pill">${escapeHtml(profileDir)}</div>
+      </div>
+    `;
+  }
+
+  const desc = t('dshPluginMissingDesc', 'Профиль DeepSeek Harness обнаружен ({profileDir}), но плагин @maximxr/dsh-project-sets в нём ещё не подключён.')
+    .replace('{profileDir}', profileDir);
+
+  return `
+    <div class="dsh-setup-card">
+      <div class="dsh-setup-icon" aria-hidden="true">🐋</div>
+      <h3 class="dsh-setup-title">${escapeHtml(t('dshPluginMissingTitle', 'Плагин @maximxr/dsh-project-sets не установлен в DSH'))}</h3>
+      <p class="dsh-setup-desc">${escapeHtml(desc)}</p>
+      <div class="dsh-setup-path-pill" title="${escapeQuotes(profileDir)}">${escapeHtml(profileDir)}</div>
+      <div class="dsh-setup-actions">
+        <button type="button" class="btn-dsh-install-primary" id="btn-dsh-install-plugin" onclick="installDshPluginFromDesktop(this)">
+          <span class="dsh-install-btn-label">${escapeHtml(t('dshInstallPluginBtn', '⚡ Установить плагин в профиль DSH'))}</span>
+        </button>
+        <button type="button" class="btn btn-secondary" style="height: 34px; padding: 6px 14px; font-size: 12px;" onclick="openConnectedFolder('${escapeQuotes(profileDir)}')">
+          <span>${escapeHtml(t('dshOpenProfileFolderBtn', '📁 Открыть папку профиля DSH'))}</span>
+        </button>
+      </div>
+      <div id="dsh-setup-error-box" class="dsh-setup-error-box" style="display: none;"></div>
+    </div>
+  `;
+}
+window.renderDshDesktopSetupCardHtml = renderDshDesktopSetupCardHtml;
+
 function renderCurrentTab() {
   if (activePluginId) {
     renderPluginDetailsView();
     return;
   }
 
+  const isDshRO = typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode();
+  const dshReady = !isDshRO || Boolean(dshStateInfo && dshStateInfo.dshInstalled && dshStateInfo.pluginInstalled);
+
   const mainViewTop = document.getElementById('main-view-top');
   const mainNav = document.getElementById('main-nav-controls');
   const detailNav = document.getElementById('detail-nav-controls');
   const mainView = document.getElementById('main-view');
   const detailView = document.getElementById('detail-view');
+  const noteStrip = document.getElementById('env-context-note-strip');
+  if (noteStrip && isDesktopHost) {
+    noteStrip.style.display = 'flex';
+  }
+
+  if (isDshRO && !dshReady) {
+    if (mainViewTop) mainViewTop.style.display = 'none';
+    if (detailNav) detailNav.style.display = 'none';
+    if (mainView) mainView.style.display = 'block';
+    if (detailView) detailView.style.display = 'none';
+    const btnCreateHidden = document.getElementById('btn-open-create-modal');
+    if (btnCreateHidden) btnCreateHidden.style.display = 'none';
+    if (pluginListContainer) {
+      pluginListContainer.innerHTML = renderDshDesktopSetupCardHtml();
+    }
+    return;
+  }
 
   if (mainViewTop) {
     mainViewTop.style.display = currentTab === 'active' ? 'block' : 'none';
@@ -1416,7 +1495,7 @@ function renderCurrentTab() {
   if (btnGrouping) btnGrouping.style.display = 'inline-flex';
 
   const btnCreateModal = document.getElementById('btn-open-create-modal');
-  if (btnCreateModal) btnCreateModal.style.display = 'inline-flex';
+  if (btnCreateModal) btnCreateModal.style.display = isDshRO ? 'none' : 'inline-flex';
 
   const btnCreateLabel = document.getElementById('btn-create-label');
   if (btnCreateLabel) btnCreateLabel.textContent = t('btnCreateNew', 'Create New');

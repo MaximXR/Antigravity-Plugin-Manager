@@ -37,9 +37,164 @@ function readJsonMutable(filePath) {
 function looksLikeDshProfileDir(dir) {
   if (!dir || !fs.existsSync(dir)) return false;
   if (fs.existsSync(path.join(dir, 'cordis.yml'))) return true;
-  if (fs.existsSync(path.join(dir, 'project-sets'))) return true;
   const pkg = readJsonSafe(path.join(dir, 'package.json'));
   return Boolean(pkg && typeof pkg === 'object' && pkg.dsh && pkg.dsh.profile);
+}
+
+const DSH_PLUGIN_CANDIDATES = ['@maximxr/dsh-project-sets', '@local/dsh-project-sets'];
+
+/**
+ * Check whether DeepSeek Harness and `@maximxr/dsh-project-sets` are installed in the resolved DSH profile.
+ */
+function detectDshInstallation(explicitPaths = null) {
+  const paths = resolveDshStatePaths(explicitPaths);
+  const dshWebUrl = process.env.DSH_WEB_URL || 'http://127.0.0.1:3080';
+  if (explicitPaths && typeof explicitPaths === 'object' && (explicitPaths.sourcesFile || explicitPaths.globalFile || explicitPaths.stateDir)) {
+    return {
+      ...paths,
+      dshInstalled: true,
+      pluginInstalled: true,
+      installedPackageName: '@maximxr/dsh-project-sets',
+      dshWebUrl,
+    };
+  }
+
+  const profilePkgPath = path.join(paths.profileDir, 'package.json');
+  const hasCordisYml = fs.existsSync(path.join(paths.profileDir, 'cordis.yml'));
+  const profilePkg = readJsonSafe(profilePkgPath);
+  const hasProfilePkg = Boolean(profilePkg && typeof profilePkg === 'object');
+  const dshInstalled = Boolean(fs.existsSync(paths.dshHome) && (hasCordisYml || hasProfilePkg));
+
+  let pluginInstalled = false;
+  let installedPackageName = null;
+  if (dshInstalled) {
+    if (hasProfilePkg) {
+      const bundles = Array.isArray(profilePkg?.dsh?.profile?.bundles) ? profilePkg.dsh.profile.bundles : [];
+      const deps = profilePkg?.dependencies && typeof profilePkg.dependencies === 'object' ? profilePkg.dependencies : {};
+      for (const candidate of DSH_PLUGIN_CANDIDATES) {
+        const modManifest = path.join(paths.profileDir, 'node_modules', ...candidate.split('/'), 'package.json');
+        if ((bundles.includes(candidate) || deps[candidate] !== undefined) && fs.existsSync(modManifest)) {
+          pluginInstalled = true;
+          installedPackageName = candidate;
+          break;
+        }
+      }
+    } else if (hasCordisYml && (fs.existsSync(paths.sourcesFile) || fs.existsSync(paths.globalFile))) {
+      pluginInstalled = true;
+      installedPackageName = '@maximxr/dsh-project-sets';
+    }
+  }
+
+  return {
+    ...paths,
+    dshInstalled,
+    pluginInstalled,
+    installedPackageName,
+    dshWebUrl,
+  };
+}
+
+/**
+ * 1-Click installer of `@maximxr/dsh-project-sets` into the user's DeepSeek Harness profile (`profiles/web`).
+ * Works both from the monorepo (`../dsh` junction) and from packaged Desktop (`resources/dsh-plugin` copy).
+ */
+function installDshPluginToProfile(options = {}) {
+  const info = detectDshInstallation(options.explicitPaths || null);
+  if (!info.dshInstalled) {
+    throw new Error(`Профиль DeepSeek Harness не найден в ${info.profileDir}`);
+  }
+
+  const candidateSources = [];
+  if (options.sourcePluginDir) candidateSources.push(path.resolve(options.sourcePluginDir));
+  if (process.resourcesPath) candidateSources.push(path.join(process.resourcesPath, 'dsh-plugin'));
+  candidateSources.push(path.resolve(__dirname, '..', 'dsh'));
+
+  const srcDir = candidateSources.find((dir) => {
+    try {
+      return dir && !dir.includes('.asar') && fs.existsSync(path.join(dir, 'package.json')) && fs.existsSync(path.join(dir, 'index.js'));
+    } catch (_) {
+      return false;
+    }
+  });
+
+  if (!srcDir) {
+    throw new Error('Дистрибутив плагина @maximxr/dsh-project-sets не найден в поставке приложения.');
+  }
+
+  const scopeDir = path.join(info.profileDir, 'node_modules', '@maximxr');
+  fs.mkdirSync(scopeDir, { recursive: true });
+  const targetModDir = path.join(scopeDir, 'dsh-project-sets');
+
+  // Safely clean any previous junction or directory at targetModDir (never rmSync through a junction!)
+  let targetExistsOrLink = false;
+  try {
+    const st = fs.lstatSync(targetModDir);
+    targetExistsOrLink = true;
+    if (st.isSymbolicLink()) {
+      fs.unlinkSync(targetModDir);
+    } else {
+      fs.rmSync(targetModDir, { recursive: true, force: true });
+    }
+  } catch (_) {
+    if (targetExistsOrLink && fs.existsSync(targetModDir)) {
+      fs.rmSync(targetModDir, { recursive: true, force: true });
+    }
+  }
+
+  // Also unlink stale `@local/dsh-project-sets` pointer if it is a broken symlink
+  const oldLocalMod = path.join(info.profileDir, 'node_modules', '@local', 'dsh-project-sets');
+  try {
+    const oldSt = fs.lstatSync(oldLocalMod);
+    if (oldSt.isSymbolicLink() && !fs.existsSync(oldLocalMod)) {
+      fs.unlinkSync(oldLocalMod);
+    }
+  } catch (_) {}
+
+  const isMonorepoSource = path.resolve(srcDir).toLowerCase() === path.resolve(__dirname, '..', 'dsh').toLowerCase()
+    && fs.existsSync(path.resolve(__dirname, '..', 'services', 'shared-core', 'index.cjs'));
+
+  let depSpec = 'file:./node_modules/@maximxr/dsh-project-sets';
+  if (isMonorepoSource) {
+    try {
+      fs.symlinkSync(srcDir, targetModDir, 'junction');
+      depSpec = `link:${srcDir.replace(/\\/g, '/')}`;
+    } catch (_) {
+      fs.cpSync(srcDir, targetModDir, { recursive: true });
+    }
+  } else {
+    fs.cpSync(srcDir, targetModDir, { recursive: true });
+  }
+
+  const profilePkgPath = path.join(info.profileDir, 'package.json');
+  const pkg = readJsonMutable(profilePkgPath);
+  if (!pkg.name) pkg.name = 'dsh-profile-web';
+  if (pkg.private === undefined) pkg.private = true;
+  if (!pkg.dependencies || typeof pkg.dependencies !== 'object' || Array.isArray(pkg.dependencies)) {
+    pkg.dependencies = {};
+  }
+  delete pkg.dependencies['@local/dsh-project-sets'];
+  pkg.dependencies['@maximxr/dsh-project-sets'] = depSpec;
+
+  if (!pkg.dsh || typeof pkg.dsh !== 'object') pkg.dsh = {};
+  if (!pkg.dsh.profile || typeof pkg.dsh.profile !== 'object') pkg.dsh.profile = {};
+  const rawBundles = Array.isArray(pkg.dsh.profile.bundles) ? pkg.dsh.profile.bundles : [];
+  const nextBundles = rawBundles.filter((b) => b !== '@local/dsh-project-sets');
+  if (!nextBundles.includes('@maximxr/dsh-project-sets')) {
+    nextBundles.push('@maximxr/dsh-project-sets');
+  }
+  pkg.dsh.profile.bundles = nextBundles;
+
+  sharedCore.writeJsonAtomicSync(profilePkgPath, pkg);
+  if (!fs.existsSync(info.stateDir)) {
+    fs.mkdirSync(info.stateDir, { recursive: true });
+  }
+
+  return {
+    success: true,
+    profileDir: info.profileDir,
+    targetModDir,
+    depSpec,
+  };
 }
 
 /**
@@ -67,13 +222,13 @@ function resolveDshStatePaths(explicitPaths = null) {
     ? process.env.DSH_HOME.trim()
     : '';
   const defaultHome = path.join(os.homedir(), '.dsh');
-  const dshHome = envHome && fs.existsSync(envHome) ? envHome : defaultHome;
+  const dshHome = envHome ? path.resolve(envHome) : defaultHome;
 
   let profileDir = null;
   const directProfile = typeof process.env.DSH_PROFILE_DIR === 'string' && process.env.DSH_PROFILE_DIR.trim()
     ? process.env.DSH_PROFILE_DIR.trim()
     : '';
-  if (directProfile && looksLikeDshProfileDir(directProfile)) {
+  if (directProfile) {
     profileDir = path.resolve(directProfile);
   } else {
     const profilesRoot = path.join(dshHome, 'profiles');
@@ -338,7 +493,9 @@ function scanDshMcpServers(plugins, livePool = []) {
  * Full snapshot builder for `runtimeTarget === 'dsh'` in Desktop Manager and live DSH Host.
  */
 function collectDshData(workspaceRoots = [], extraPayload = {}, explicitPaths = null) {
-  const paths = resolveDshStatePaths(explicitPaths);
+  const installInfo = detectDshInstallation(explicitPaths);
+  const paths = installInfo;
+  const isReadOnlyHost = Boolean(extraPayload && extraPayload.isDesktopHost && !extraPayload.isDshPluginHost);
   const workspaceFolders = (workspaceRoots || [])
     .map((r) => {
       let fsPath = typeof r === 'string' ? r : (r.fsPath || (r.uri ? r.uri.fsPath : ''));
@@ -347,6 +504,37 @@ function collectDshData(workspaceRoots = [], extraPayload = {}, explicitPaths = 
       return { name, fsPath };
     })
     .filter((w) => w.fsPath && w.fsPath !== '.' && w.fsPath !== '..' && fs.existsSync(w.fsPath));
+
+  if (isReadOnlyHost && (!installInfo.dshInstalled || !installInfo.pluginInstalled)) {
+    return {
+      command: 'init',
+      runtimeTarget: 'dsh',
+      dshStateInfo: {
+        dshHome: paths.dshHome,
+        profileDir: paths.profileDir,
+        sourcesFile: paths.sourcesFile,
+        globalFile: paths.globalFile,
+        defaultMcpMode: sharedCore.DEFAULT_GLOBAL_MCP_MODE,
+        dshInstalled: installInfo.dshInstalled,
+        pluginInstalled: installInfo.pluginInstalled,
+        installedPackageName: installInfo.installedPackageName,
+        dshWebUrl: installInfo.dshWebUrl,
+        isReadOnlyHost: true,
+      },
+      plugins: [],
+      skills: [],
+      workflows: [],
+      rules: [],
+      mcpServers: [],
+      hooks: [],
+      stats: scanners.getContextStats([], [], [], [], [], []),
+      connectedFolders: [],
+      conflicts: [],
+      workspaceFolders,
+      liveContext: { available: false, runtimeTarget: 'dsh' },
+      ...extraPayload,
+    };
+  }
 
   const validRoots = workspaceFolders.map((w) => w.fsPath);
   const primaryProject = validRoots[0] || null;
@@ -606,6 +794,11 @@ function collectDshData(workspaceRoots = [], extraPayload = {}, explicitPaths = 
       sourcesFile: paths.sourcesFile,
       globalFile: paths.globalFile,
       defaultMcpMode,
+      dshInstalled: installInfo.dshInstalled,
+      pluginInstalled: installInfo.pluginInstalled,
+      installedPackageName: installInfo.installedPackageName,
+      dshWebUrl: installInfo.dshWebUrl,
+      isReadOnlyHost,
     },
     plugins,
     skills,
@@ -832,6 +1025,8 @@ function setDshSourceNewStatus(folderPath, enableNew, explicitPaths = null) {
 
 module.exports = {
   resolveDshStatePaths,
+  detectDshInstallation,
+  installDshPluginToProfile,
   getProjectManifestPath,
   collectDshData,
   writeDshGlobalSwitch,

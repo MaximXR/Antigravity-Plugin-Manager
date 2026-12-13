@@ -26,8 +26,6 @@ const MODULES = [
   'styles.css.js',
   'ui-store.js',
   'components/controls.js',
-  'components/set-row.js',
-  'components/skill-row.js',
   'components/chat-tools.js',
   'components/entry-points.js',
   'components/create-mcp-modal.js',

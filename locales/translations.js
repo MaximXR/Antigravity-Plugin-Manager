@@ -483,7 +483,19 @@ const translations = {
     "dshRestartMcpTip": "Restart shared Host MCP process across all DSH chats",
     "dshPoolActive": "Active ({tools} tools · {chats} chats)",
     "dshPoolDeferred": "Deferred (starts on 1st turn)",
-    "dshPoolError": "MCP Error"
+    "dshPoolError": "MCP Error",
+    "dshReadOnlyBadge": "Read-Only",
+    "dshReadOnlyBannerText": "Live read-only view (auto-updates from DSH). Toggle plugins, skills, and MCP cache modes directly inside DeepSeek Harness.",
+    "dshOpenExternalBtn": "🚀 Switch in DSH ↗",
+    "dshOpenExternalTip": "Open DeepSeek Harness Web UI (http://127.0.0.1:3080) to toggle plugins and MCP modes live",
+    "dshNotInstalledTitle": "DeepSeek Harness Not Detected",
+    "dshNotInstalledDesc": "DeepSeek Harness profile (~/.dsh/profiles/web) was not found on this computer. Install DeepSeek Harness first to connect the context manager plugin in 1 click.",
+    "dshPluginMissingTitle": "Plugin @maximxr/dsh-project-sets Not Installed in DSH",
+    "dshPluginMissingDesc": "DeepSeek Harness profile detected ({profileDir}), but @maximxr/dsh-project-sets is not connected yet. Install it in 1 click below, then restart DeepSeek Harness.",
+    "dshInstallPluginBtn": "⚡ Install Plugin into DSH Profile",
+    "dshInstallingPluginBtn": "⏳ Installing…",
+    "dshOpenProfileFolderBtn": "📁 Open DSH Profile Folder",
+    "dshInstallDoneBanner": "✓ Plugin @maximxr/dsh-project-sets installed! Restart DeepSeek Harness and open «Project plugins» in DSH."
   },
   "ru": {
     "title": "Antigravity Plugin & Skill Manager",
@@ -969,7 +981,19 @@ const translations = {
     "dshRestartMcpTip": "Перезапустить общий процесс MCP-сервера для всех чатов DSH",
     "dshPoolActive": "Активен ({tools} инстр. · чатов: {chats})",
     "dshPoolDeferred": "Отложен (старт на 1-м шаге)",
-    "dshPoolError": "Ошибка MCP"
+    "dshPoolError": "Ошибка MCP",
+    "dshReadOnlyBadge": "Только просмотр",
+    "dshReadOnlyBannerText": "Автообновляемый обзор состояния DSH. Переключение плагинов, навыков и режимов кэша MCP выполняется в живой среде DeepSeek Harness.",
+    "dshOpenExternalBtn": "🚀 Переключить в DSH ↗",
+    "dshOpenExternalTip": "Открыть веб-интерфейс DeepSeek Harness (http://127.0.0.1:3080) для живого переключения плагинов",
+    "dshNotInstalledTitle": "Среда DeepSeek Harness не обнаружена",
+    "dshNotInstalledDesc": "Профиль DeepSeek Harness (~/.dsh/profiles/web) не найден на этом компьютере. После установки DeepSeek Harness здесь появится кнопка подключения нашего плагина в 1 клик.",
+    "dshPluginMissingTitle": "Плагин @maximxr/dsh-project-sets не установлен в DSH",
+    "dshPluginMissingDesc": "Обнаружен профиль DeepSeek Harness ({profileDir}), но плагин управления проектами и кэшем MCP в нём пока не подключён. Установите его в 1 клик ниже — после установки перезапустите DeepSeek Harness.",
+    "dshInstallPluginBtn": "⚡ Установить плагин в профиль DSH",
+    "dshInstallingPluginBtn": "⏳ Устанавливаю…",
+    "dshOpenProfileFolderBtn": "📁 Открыть папку профиля DSH",
+    "dshInstallDoneBanner": "✓ Плагин @maximxr/dsh-project-sets установлен! Перезапустите DeepSeek Harness и откройте вкладку «Плагины проекта»."
   }
 };
 

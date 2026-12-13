@@ -3481,11 +3481,33 @@ body.has-env-rail .container {
   align-items: center;
   gap: 10px;
   padding: 7px 12px;
+  margin-bottom: 12px;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid rgba(255, 255, 255, 0.07);
   font-size: 11.5px;
   color: #cbd5e1;
+}
+
+.env-dsh-open-btn {
+  margin-left: auto;
+  flex-shrink: 0;
+  white-space: nowrap;
+  height: 26px;
+  padding: 3px 11px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 7px;
+  background-color: #059669;
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #ffffff;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.env-dsh-open-btn:hover {
+  background-color: #10b981;
+  border-color: rgba(110, 231, 183, 0.65);
 }
 
 .env-context-note-strip.is-dsh {
@@ -3589,6 +3611,131 @@ body.has-env-rail .container {
 
 .repo-chip-dsh-newstatus:hover {
   background: rgba(255, 255, 255, 0.14);
+}
+
+.repo-chip-dsh-newstatus.is-readonly {
+  cursor: default;
+  pointer-events: none;
+}
+
+/* Desktop DSH Detection & 1-Click Plugin Installer Setup Card (Zero CLS) */
+.dsh-setup-card {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  max-width: 640px;
+  margin: 24px auto;
+  padding: 28px 26px;
+  border-radius: 14px;
+  background: rgba(24, 24, 37, 0.85);
+  border: 1px solid rgba(52, 211, 153, 0.25);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+}
+
+.dsh-setup-card.is-missing-dsh {
+  border-color: rgba(148, 163, 184, 0.22);
+}
+
+.dsh-setup-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26px;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.32);
+}
+
+.dsh-setup-card.is-missing-dsh .dsh-setup-icon {
+  background: rgba(148, 163, 184, 0.1);
+  border-color: rgba(148, 163, 184, 0.22);
+}
+
+.dsh-setup-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #f8fafc;
+  line-height: 1.3;
+  margin: 0;
+}
+
+.dsh-setup-desc {
+  font-size: 12.5px;
+  color: var(--text-muted, #94a3b8);
+  line-height: 1.55;
+  max-width: 540px;
+  margin: 0;
+}
+
+.dsh-setup-path-pill {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  color: #cbd5e1;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 6px;
+  padding: 4px 10px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.dsh-setup-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.btn-dsh-install-primary {
+  min-width: 264px;
+  height: 34px;
+  padding: 6px 16px;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background-color: #059669;
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #ffffff;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.btn-dsh-install-primary:hover:not(:disabled) {
+  background-color: #10b981;
+  border-color: rgba(110, 231, 183, 0.65);
+}
+
+.btn-dsh-install-primary:disabled {
+  opacity: 0.72;
+  cursor: wait;
+}
+
+.dsh-setup-error-box {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 4px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background-color: #3b1219;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+  font-size: 11.5px;
+  text-align: left;
 }
 
 /* DSH Toolbar Controls & Zero-CLS Theme Toggle */

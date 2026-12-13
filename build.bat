@@ -55,6 +55,8 @@ if "%TARGET%"=="ide" goto BUILD_FINISH
 :BUILD_DESKTOP
 echo.
 echo [2/3] Building Electron Desktop Application...
+echo Pre-syncing DSH standalone plugin assets for Desktop 1-click installer...
+node "%~dp0dsh\build.mjs"
 cd /d "%~dp0desktop"
 
 :: Synchronize version from root package.json to desktop/package.json
