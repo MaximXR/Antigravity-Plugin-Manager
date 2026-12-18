@@ -25,7 +25,40 @@ import { buildHydratedDshWebviewBundle, handleWebviewRpcRoute } from './host/web
 const here = dirname(fileURLToPath(import.meta.url));
 syncVendor();
 
-const profileDir = 'C:\\Users\\sss77\\.dsh\\profiles\\web';
+const tempEnvFixtures = [];
+let profileDir = join(harnessHomeOf({}), 'profiles', 'web');
+if (!existsSync(join(profileDir, 'cordis.yml'))) {
+  const synthHome = mkdtempSync(join(tmpdir(), 'dsh-synth-home-'));
+  tempEnvFixtures.push(synthHome);
+  process.env.DSH_HOME = synthHome;
+  profileDir = join(synthHome, 'profiles', 'web');
+  mkdirSync(profileDir, { recursive: true });
+  writeFileSync(join(profileDir, 'cordis.yml'), 'plugins: {}\n', 'utf8');
+}
+
+let realPluginsDir = 'E:\\AI\\plugins';
+let realSkillsDir = 'E:\\AI\\skills';
+if (!existsSync(realPluginsDir) || !existsSync(realSkillsDir)) {
+  const synthLib = mkdtempSync(join(tmpdir(), 'dsh-synth-lib-'));
+  tempEnvFixtures.push(synthLib);
+  realPluginsDir = join(synthLib, 'plugins');
+  realSkillsDir = join(synthLib, 'skills');
+  for (const id of ['biz', 'duckduckgo', 'file-operations', 'wordstat']) {
+    mkdirSync(join(realPluginsDir, id), { recursive: true });
+    writeFileSync(join(realPluginsDir, id, 'plugin.json'), JSON.stringify({ name: id, description: `Set ${id}` }), 'utf8');
+  }
+  writeFileSync(join(realPluginsDir, 'file-operations', 'mcp_config.json'), JSON.stringify({
+    mcpServers: { 'file-operations': { command: 'node', args: ['srv.js'], tools: { move_file: { eager: true } } } }
+  }), 'utf8');
+  writeFileSync(join(realPluginsDir, 'wordstat', 'mcp_config.json'), JSON.stringify({
+    mcpServers: { wordstat: { command: 'node', args: ['ws.js'] } }
+  }), 'utf8');
+  const synthSkills = ['ai-architect', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9'];
+  for (const sName of synthSkills) {
+    mkdirSync(join(realSkillsDir, sName), { recursive: true });
+    writeFileSync(join(realSkillsDir, sName, 'SKILL.md'), `---\nname: ${sName}\ndescription: Skill ${sName}\n---\nBody\n`, 'utf8');
+  }
+}
 
 const results = [];
 const check = (label, run) => {
@@ -112,19 +145,19 @@ check('with no context at all the state dir is still defined', () => {
 });
 
 check('a real store folder is accepted as a store source', () => {
-  assert.equal(sourceMismatch('E:\\AI\\plugins', 'store'), undefined);
-  assert.equal(sourceMismatch('E:\\AI\\skills', 'skills'), undefined);
+  assert.equal(sourceMismatch(realPluginsDir, 'store'), undefined);
+  assert.equal(sourceMismatch(realSkillsDir, 'skills'), undefined);
 });
 
 check('one plugin folder is refused as a store source, naming the parent', () => {
-  const one = 'E:\\AI\\plugins\\biz';
+  const one = join(realPluginsDir, 'biz');
   const mismatch = sourceMismatch(one, 'store');
   assert.ok(mismatch !== undefined);
-  assert.match(mismatch, /E:\\AI\\plugins/);
+  assert.ok(mismatch.includes(realPluginsDir));
 });
 
 check('a real skills folder yields its skills', () => {
-  const root = readSkillRoot('E:\\AI\\skills');
+  const root = readSkillRoot(realSkillsDir);
   assert.ok(root.entries.length > 0);
 });
 
@@ -158,13 +191,13 @@ const manager = new ProjectSets(stubContext(), {
 });
 
 check('writeSources() writes the connected folder to disk and populates effectiveNewStatus', () => {
-  const payload = manager.writeSources([{ path: 'E:\\AI\\skills', kind: 'skills' }]);
+  const payload = manager.writeSources([{ path: realSkillsDir, kind: 'skills' }]);
   assert.equal(payload.sources.length, 1);
   assert.equal(payload.sources[0].kind, 'skills');
   assert.equal(payload.sources[0].effectiveNewStatus, true);
   const onDisk = JSON.parse(readFileSync(join(tempDir, 'sources.json'), 'utf8'));
   assert.equal(onDisk.version, 1);
-  assert.equal(onDisk.sources[0].path, 'E:\\AI\\skills');
+  assert.equal(onDisk.sources[0].path, realSkillsDir);
 });
 
 check('writeGlobal() and readGlobal() round-trip and verify disk state', () => {
@@ -265,7 +298,7 @@ check('a folded YAML description is read as its text, not as ">"', () => {
   assert.equal(row.entry.description, 'Свёрнутое описание');
 });
 
-const storeSource = makeManager([{ path: 'E:\\AI\\plugins', kind: 'store' }]);
+const storeSource = makeManager([{ path: realPluginsDir, kind: 'store' }]);
 await storeSource.manager.rescan();
 
 check('sets in a store stay off until switched on', () => {
@@ -847,6 +880,9 @@ rmSync(setStore, { recursive: true, force: true });
 rmSync(projectA, { recursive: true, force: true });
 rmSync(projectB, { recursive: true, force: true });
 rmSync(projectC, { recursive: true, force: true });
+for (const dir of tempEnvFixtures) {
+  rmSync(dir, { recursive: true, force: true });
+}
 
 for (const [status, line] of results) console.log(`${status === 'ok' ? 'ok  ' : 'FAIL'} ${line}`);
 const failed = results.filter(([status]) => status === 'FAIL').length;

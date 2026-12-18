@@ -82,6 +82,23 @@ const ctx = {
         },
       };
     }
+    if (name === 'uiSession') {
+      // Simulate DSH v0.3.0-rc.2 Cordis traceable Service('uiSession') proxy trap when 'uiSession.sessionStatus' is not in top-level inject
+      return new Proxy({}, {
+        get(_target, prop) {
+          if (prop === 'sessionStatus') {
+            throw new Error('cannot get property "uiSession.sessionStatus" without inject');
+          }
+          return undefined;
+        },
+      });
+    }
+    if (name === 'uiSession.sessionStatus') {
+      return {
+        getSnapshot: () => new Map([['session-demo-123', { running: false }]]),
+        subscribe: () => () => {},
+      };
+    }
     return undefined;
   },
   slots: {
@@ -458,6 +475,13 @@ await check('live entry-point indicators render 3 states (ok neutral/green, pend
     globalThis.fetch = origFetch;
     overrideUseEffect = null;
   }
+});
+
+await check('DSH v0.3.0-rc.1/rc.2 ThemePresenter & uiSession.sessionStatus dotted service resolution', () => {
+  assert.ok(clientSource.includes('data-ds-dark-theme'), 'client.js checks data-ds-dark-theme on document.body');
+  assert.ok(clientSource.includes('data-ds-theme-source'), 'client.js observes data-ds-theme-source on documentElement');
+  assert.ok(clientSource.includes('theme/change'), 'client.js subscribes to ctx theme/change events');
+  assert.ok(clientSource.includes("service(ctx, 'uiSession.sessionStatus')"), 'client.js resolves uiSession.sessionStatus directly without uninjected proxy trap');
 });
 
 for (const [status, line] of results) console.log(`${status === 'ok' ? 'ok  ' : 'FAIL'} ${line}`);

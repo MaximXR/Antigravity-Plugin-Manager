@@ -5,10 +5,8 @@
     - id: project-sets
       name: '@maximxr/dsh-project-sets'
       config:
-        storeDirs:
-          - 'E:\\AI\\plugins-corp'
-          - 'E:\\AI\\plugins'
-          - 'E:\\AI\\plugins-external'
+        # Add store directories via UI ("+ Connect globally") or list initial seed paths here:
+        storeDirs: []
         awaitMcp: false
         enableMcpRouter: true
         defaultMcpMode: brief

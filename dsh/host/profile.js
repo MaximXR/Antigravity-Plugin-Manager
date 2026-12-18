@@ -15,16 +15,28 @@ const PROFILE_ROOT_FILE = 'cordis.yml';
 const PROFILES_DIR_NAME = 'profiles';
 
 let ownNameCache;
-export function ownName() {
-  if (ownNameCache !== undefined) return ownNameCache;
+let ownVersionCache;
+function loadOwnManifest() {
+  if (ownNameCache !== undefined) return;
   ownNameCache = null;
+  ownVersionCache = '0.0.0';
   try {
     const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     if (typeof manifest?.name === 'string' && manifest.name.trim()) ownNameCache = manifest.name.trim();
+    if (typeof manifest?.version === 'string' && manifest.version.trim()) ownVersionCache = manifest.version.trim();
   } catch {
-    /* only needed for fallback profiles scan */
+    /* only needed for fallback profiles scan / handshake metadata */
   }
+}
+
+export function ownName() {
+  loadOwnManifest();
   return ownNameCache;
+}
+
+export function ownVersion() {
+  loadOwnManifest();
+  return ownVersionCache || '0.0.0';
 }
 
 function contextPath(ctx, key) {
@@ -45,7 +57,7 @@ function contextPath(ctx, key) {
 }
 
 export function looksLikeProfileDir(dir) {
-  if (typeof dir !== 'string' || !dir.trim()) return false;
+  if (typeof dir !== 'string' || !dir.trim() || !existsSync(dir)) return false;
   if (existsSync(join(dir, PROFILE_ROOT_FILE))) return true;
   if (basename(dirname(dir)).toLowerCase() === PROFILES_DIR_NAME) return true;
   const manifest = readJson(join(dir, 'package.json'));

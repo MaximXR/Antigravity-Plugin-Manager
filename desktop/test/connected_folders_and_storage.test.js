@@ -128,22 +128,25 @@ describe('Connected Folders & Storage Architecture Suite', () => {
   });
 
   test('getCustomFolders purges invalid dot, relative or non-existent folders from custom storage', () => {
-    const projectsService = require('../services/projects');
-    const customFoldersFile = path.join(os.homedir(), '.gemini', 'antigravity_desktop_custom_folders.json');
-    
-    // Backup existing custom folders file if exists
-    let backup = null;
-    if (fs.existsSync(customFoldersFile)) {
-      try { backup = fs.readFileSync(customFoldersFile, 'utf8'); } catch (_) {}
-    }
+    const origHomedir = os.homedir;
+    const sandboxHome = path.join(tmpDir, 'sandbox-home');
+    fs.mkdirSync(path.join(sandboxHome, '.gemini'), { recursive: true });
+    os.homedir = () => sandboxHome;
+
+    // Require projects.js freshly under sandboxed os.homedir so developer ~/.gemini is untouched
+    const projectsModulePath = require.resolve('../services/projects');
+    const cachedProjectsModule = require.cache[projectsModulePath];
+    delete require.cache[projectsModulePath];
 
     try {
-      const validFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-custom-valid-'));
-      const invalidEntries = [".", "..", "relative/path", "C:\\non_existent_folder_xyz_12345", validFolder];
+      const projectsService = require('../services/projects');
+      const customFoldersFile = path.join(sandboxHome, '.gemini', 'antigravity_desktop_custom_folders.json');
+      const validFolder = fs.mkdtempSync(path.join(tmpDir, 'ag-custom-valid-'));
+      const invalidEntries = ['.', '..', 'relative/path', 'C:\\non_existent_folder_xyz_12345', validFolder];
       fs.writeFileSync(customFoldersFile, JSON.stringify(invalidEntries, null, 2), 'utf8');
 
       const customFolders = projectsService.getCustomFolders();
-      
+
       // Should filter out ., .., relative paths, non-existent paths, keeping only validFolder
       assert.strictEqual(customFolders.length, 1);
       assert.strictEqual(path.normalize(customFolders[0].primaryPath).toLowerCase(), path.normalize(validFolder).toLowerCase());
@@ -153,16 +156,10 @@ describe('Connected Folders & Storage Architecture Suite', () => {
       const onDisk = JSON.parse(fs.readFileSync(customFoldersFile, 'utf8'));
       assert.strictEqual(onDisk.length, 1);
       assert.strictEqual(path.normalize(onDisk[0]).toLowerCase(), path.normalize(validFolder).toLowerCase());
-
-      // Clean up validFolder
-      try { fs.rmSync(validFolder, { recursive: true, force: true }); } catch (_) {}
     } finally {
-      // Restore backup
-      if (backup !== null) {
-        fs.writeFileSync(customFoldersFile, backup, 'utf8');
-      } else {
-        try { fs.unlinkSync(customFoldersFile); } catch (_) {}
-      }
+      os.homedir = origHomedir;
+      if (cachedProjectsModule) require.cache[projectsModulePath] = cachedProjectsModule;
+      else delete require.cache[projectsModulePath];
     }
   });
 });

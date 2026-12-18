@@ -2,59 +2,65 @@
  * HTTP surface & panel snapshot projection for `@maximxr/dsh-project-sets`.
  *
  * Uses `ctx.inject(['webServer', 'connection'], ...)` with fail-closed
- * `connection.requestRejection` authorization and zero dead JSON payload fields.
+ * owner-level authorization supporting both DSH v0.3.0+ (`WebServer` `peer` /
+ * `connection.admit`) and DSH v0.2.x (`connection.requestRejection`).
  */
 import { existsSync } from 'node:fs';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { SOURCE_KINDS, sourceMismatch } from './catalog.js';
-import { writeSkillMarks } from './skills.js';
-import { MAX_BODY_BYTES, canonical, fileCacheKey, getService, messageOf } from './util.js';
+import { canonical, getService, messageOf, readRequestBody, runFolderPicker } from './util.js';
 import { handleWebviewBundleRoute, handleWebviewRpcRoute } from './webview-rpc.js';
 
-const execFileAsync = promisify(execFile);
+export { readRequestBody, runFolderPicker };
 
-export async function readRequestBody(request) {
-  const chunks = [];
-  let totalBytes = 0;
-  for await (const chunk of request) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    totalBytes += buf.length;
-    if (totalBytes > MAX_BODY_BYTES) {
-      const error = new Error(`request body exceeds ${MAX_BODY_BYTES} bytes`);
-      error.statusCode = 413;
-      throw error;
-    }
-    chunks.push(buf);
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
-  if (!raw) return {};
-  try {
-    return JSON.parse(raw);
-  } catch (cause) {
-    const error = new Error(`Invalid JSON body: ${messageOf(cause)}`);
-    error.statusCode = 400;
-    throw error;
-  }
+function writeAuthRejection(res, status) {
+  res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end(
+    status === 401
+      ? 'unauthorized'
+      : status === 403
+        ? 'forbidden'
+        : 'connection trust service unavailable',
+  );
+  return true;
 }
 
-export function rejectUnauthorized(ctx, req, res, requireConnection = false) {
-  const conn = getService(ctx, 'connection');
-  if (typeof conn?.requestRejection !== 'function') {
-    if (requireConnection) {
-      res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('connection trust service unavailable');
-      return true;
+export function rejectUnauthorized(ctx, req, res, requireConnection = false, peer = undefined) {
+  if (peer !== undefined && peer !== null && typeof peer === 'object') {
+    if (peer.signal?.aborted === true) {
+      return writeAuthRejection(res, 401);
+    }
+    if (peer.principal !== undefined && peer.principal?.kind !== 'owner') {
+      return writeAuthRejection(res, 403);
     }
     return false;
   }
-  const rejected = conn.requestRejection(req);
-  if (rejected !== undefined) {
-    res.writeHead(rejected, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end(rejected === 401 ? 'unauthorized' : 'forbidden');
-    return true;
+
+  const conn = getService(ctx, 'connection');
+  if (typeof conn?.admit === 'function') {
+    const admission = conn.admit(req);
+    if (admission && typeof admission === 'object' && typeof admission.rejection === 'number') {
+      return writeAuthRejection(res, admission.rejection);
+    }
+    const admittedPeer = admission?.peer;
+    if (admittedPeer?.signal?.aborted === true) {
+      return writeAuthRejection(res, 401);
+    }
+    if (admittedPeer?.principal !== undefined && admittedPeer.principal?.kind !== 'owner') {
+      return writeAuthRejection(res, 403);
+    }
+    return false;
+  }
+
+  if (typeof conn?.requestRejection === 'function') {
+    const rejected = conn.requestRejection(req);
+    if (rejected !== undefined) {
+      return writeAuthRejection(res, rejected);
+    }
+    return false;
+  }
+
+  if (requireConnection) {
+    return writeAuthRejection(res, 503);
   }
   return false;
 }
@@ -229,16 +235,9 @@ export function registerProjectSetsRoutes(manager) {
       { path: '/api/project-sets/chat-tools', method: 'GET', handler: (req, res) => manager.handleChatTools(req, res) },
       { path: '/api/project-sets/webview-bundle', method: 'GET', handler: (req, res) => handleWebviewBundleRoute(manager, req, res) },
       { path: '/api/project-sets/rpc', method: 'POST', handler: (req, res) => handleWebviewRpcRoute(manager, req, res) },
-      { path: '/api/project-sets/set-enabled', method: 'POST', handler: (req, res) => manager.handleSetEnabled(req, res) },
       { path: '/api/project-sets/create-mcp-set', method: 'POST', handler: (req, res) => manager.handleCreateMcpSet(req, res) },
-      { path: '/api/project-sets/mcp-mode', method: 'POST', handler: (req, res) => manager.handleMcpMode(req, res) },
       { path: '/api/project-sets/ui-prefs', method: 'POST', handler: (req, res) => manager.handleUiPrefs(req, res) },
       { path: '/api/project-sets/rebuild-cache', method: 'POST', handler: (req, res) => manager.handleRebuildCache(req, res) },
-      { path: '/api/project-sets/rescan', method: 'POST', handler: (req, res) => manager.handleRescan(req, res) },
-      { path: '/api/project-sets/mcp-restart', method: 'POST', handler: (req, res) => manager.handleMcpRestart(req, res) },
-      { path: '/api/project-sets/sources', method: 'POST', handler: (req, res) => manager.handleSources(req, res) },
-      { path: '/api/project-sets/skill-marks', method: 'POST', handler: (req, res) => manager.handleSkillMarks(req, res) },
-      { path: '/api/project-sets/pick', method: 'POST', handler: (_req, res) => manager.handlePick(res) },
     ];
 
     const disposers = [];
@@ -247,8 +246,9 @@ export function registerProjectSetsRoutes(manager) {
         const dispose = webServer.register({
           kind: 'exact',
           path: route.path,
-          handler: (request, response) => {
-            if (rejectUnauthorized(scope, request, response, requireConnection)) return;
+          auth: 'required',
+          handler: (request, response, peer) => {
+            if (rejectUnauthorized(scope, request, response, requireConnection, peer)) return;
             if (route.method && request?.method && request.method.toUpperCase() !== route.method) {
               manager.send(response, 405, { ok: false, error: 'Method not allowed' });
               return;
@@ -274,70 +274,6 @@ export function registerProjectSetsRoutes(manager) {
     manager.ctx.inject(['webServer', 'connection'], scope => register(scope));
   } else {
     register(manager.ctx);
-  }
-}
-
-export async function runFolderPicker(allowFolderPicker) {
-  if (process.platform !== 'win32' || allowFolderPicker === false) {
-    return { status: 501, payload: { ok: false, error: 'выбор папки доступен только в Windows' } };
-  }
-  const script = join(dirname(fileURLToPath(import.meta.url)), '..', 'pick-folder.ps1');
-  if (!existsSync(script)) {
-    return { status: 500, payload: { ok: false, error: `нет скрипта выбора папки: ${script}` } };
-  }
-  try {
-    const { stdout } = await execFileAsync(
-      'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script],
-      {
-        encoding: 'utf8',
-        timeout: 120_000,
-        shell: false,
-        windowsHide: true,
-      },
-    );
-    return { status: 200, payload: { ok: true, path: (stdout || '').trim() || null } };
-  } catch (error) {
-    return { status: 200, payload: { ok: false, error: messageOf(error) } };
-  }
-}
-
-export async function handleSkillMarksMutation(manager, request, response) {
-  try {
-    const body = await readRequestBody(request);
-    const raw = typeof body?.name === 'string' ? body.name.trim() : '';
-    if (!raw) {
-      manager.send(response, 400, { ok: false, error: 'name is required' });
-      return;
-    }
-    const row = manager.skillInventory().find(item => item.name.toLowerCase() === raw.toLowerCase());
-    if (row === undefined) {
-      manager.send(response, 404, { ok: false, error: `unknown skill: ${raw}` });
-      return;
-    }
-    if (row.entry?.file === undefined) {
-      manager.send(response, 400, { ok: false, error: `у навыка «${row.name}» нет файла SKILL.md` });
-      return;
-    }
-    const patch = {};
-    if (typeof body?.model === 'boolean') patch.model = body.model;
-    if (typeof body?.user === 'boolean') patch.user = body.user;
-    if (Object.keys(patch).length === 0) {
-      manager.send(response, 400, { ok: false, error: 'model or user boolean is required' });
-      return;
-    }
-    const result = writeSkillMarks(row.entry.file, patch);
-    manager.skillCache.delete(fileCacheKey(row.entry.file));
-    const shared = await manager.rescan();
-    manager.send(response, 200, {
-      ok: true,
-      changed: result.changed,
-      file: result.file,
-      marks: { modelInvocable: result.modelInvocable, userInvocable: result.userInvocable },
-      ...manager.snapshot(shared),
-    });
-  } catch (error) {
-    manager.send(response, error?.statusCode ?? 500, { ok: false, error: messageOf(error) });
   }
 }
 

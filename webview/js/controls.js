@@ -25,7 +25,7 @@ function renderAntigravityProjectsSelector() {
   const hasNative = antigravityProjectsList && antigravityProjectsList.length > 0;
   const hasCustom = customFoldersList && customFoldersList.length > 0;
 
-  if (!hasNative && !hasCustom) {
+  if (!isDesktopHost && !isDshPluginHost && !hasNative && !hasCustom) {
     container.style.display = 'none';
     return;
   }
@@ -47,7 +47,7 @@ function renderAntigravityProjectsSelector() {
       const isSel = p.id === activeProjectId ? 'selected' : '';
       const folderCount = p.folders ? p.folders.length : 1;
       const countTag = folderCount > 1 ? ` (${folderCount})` : '';
-      html += `<option value="${escapeQuotes(p.id)}" ${isSel} style="background-color: #181825; color: #f8fafc;">${escapeHtml(p.name)}${countTag}</option>`;
+      html += `<option value="${escapeHtml(p.id)}" ${isSel} style="background-color: #181825; color: #f8fafc;">${escapeHtml(p.name)}${countTag}</option>`;
     });
     html += `</optgroup>`;
   }
@@ -59,7 +59,7 @@ function renderAntigravityProjectsSelector() {
       const isSel = c.id === activeProjectId ? 'selected' : '';
       const displayPath = c.primaryPath || (c.folders && c.folders[0] ? c.folders[0].fsPath : '');
       const pathHint = displayPath ? ` (${displayPath})` : '';
-      html += `<option value="${escapeQuotes(c.id)}" ${isSel} title="${escapeQuotes(displayPath)}" style="background-color: #181825; color: #a5b4fc;">📁 ${escapeHtml(c.name)}${escapeHtml(pathHint)} [${t('badgeCustomFolder', 'Пользовательская')}]</option>`;
+      html += `<option value="${escapeHtml(c.id)}" ${isSel} title="${escapeHtml(displayPath)}" style="background-color: #181825; color: #a5b4fc;">📁 ${escapeHtml(c.name)}${escapeHtml(pathHint)} [${t('badgeCustomFolder', 'Пользовательская')}]</option>`;
     });
     html += `</optgroup>`;
   }
@@ -155,7 +155,7 @@ function renderMultiRootTargetControls() {
     specSelect.style.display = multiRootTargetMode === 'specific' ? 'inline-block' : 'none';
     specSelect.innerHTML = workspaceFoldersList.map((w, idx) => {
       const isSel = (multiRootSpecificFolder ? w.fsPath === multiRootSpecificFolder : idx === 0) ? 'selected' : '';
-      return `<option value="${escapeQuotes(w.fsPath)}" ${isSel} style="background-color: #181825; color: #f8fafc;">${escapeHtml(w.name)}</option>`;
+      return `<option value="${escapeHtml(w.fsPath)}" ${isSel} style="background-color: #181825; color: #f8fafc;">${escapeHtml(w.name)}</option>`;
     }).join('');
     if (!multiRootSpecificFolder && workspaceFoldersList.length > 0) {
       multiRootSpecificFolder = workspaceFoldersList[0].fsPath;
@@ -240,7 +240,7 @@ function renderWorkspaceSelector() {
       const isSelected = w.fsPath === selectedWorkspaceRoot ? 'selected' : '';
       const isPrimary = idx === 0;
       const primaryTag = isPrimary ? ` [${t('workspacePrimaryTag', 'Основной')}]` : '';
-      return `<option value="${escapeQuotes(w.fsPath)}" ${isSelected} style="background-color: #181825; color: #f8fafc;">${escapeHtml(w.name)}${primaryTag}</option>`;
+      return `<option value="${escapeHtml(w.fsPath)}" ${isSelected} style="background-color: #181825; color: #f8fafc;">${escapeHtml(w.name)}${primaryTag}</option>`;
     }).join('');
 
     selectEl.onchange = (e) => {
@@ -279,13 +279,23 @@ function removeCurrentCustomFolder() {
   const folderName = customItem ? customItem.name : folderPath.replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'folder';
   const confirmMsg = (t('removeCustomFolderConfirm', 'Убрать пользовательскую папку «{name}» из списка проектов?')).replace('{name}', folderName);
 
-  if (confirm(confirmMsg)) {
-    document.body.classList.add('loading');
-    vscode.postMessage({
-      command: 'removeCustomWorkspaceFolder',
-      folderPath: folderPath
+  if (typeof openDeleteConfirmModal === 'function') {
+    openDeleteConfirmModal({
+      kind: 'customFolder',
+      category: 'folder',
+      displayName: folderName,
+      physicalPath: folderPath,
+      customTitle: t('removeCustomFolderBtn', window.LANG === 'en' ? 'Remove Folder from List' : 'Убрать из списка'),
+      customMessage: confirmMsg
     });
+    return;
   }
+
+  document.body.classList.add('loading');
+  vscode.postMessage({
+    command: 'removeCustomWorkspaceFolder',
+    folderPath: folderPath
+  });
 }
 window.removeCurrentCustomFolder = removeCurrentCustomFolder;
 
@@ -383,6 +393,32 @@ function openConnectedFolder(folderPath) {
 }
 window.openConnectedFolder = openConnectedFolder;
 
+function syncConfigReposMenuLayer() {
+  const section = document.getElementById('config-repos-section');
+  if (!section) return;
+  const globalMenu = document.getElementById('connect-menu-global');
+  const projectMenu = document.getElementById('connect-menu-project');
+  const isOpen = Boolean(
+    (globalMenu && globalMenu.style.display === 'block') ||
+    (projectMenu && projectMenu.style.display === 'block')
+  );
+  section.classList.toggle('has-menu-open', isOpen);
+}
+
+function closeAllConnectMenus() {
+  const gm = document.getElementById('connect-menu-global');
+  const pm = document.getElementById('connect-menu-project');
+  const wasOpen = Boolean(
+    (gm && gm.style.display === 'block') ||
+    (pm && pm.style.display === 'block')
+  );
+  if (gm) gm.style.display = 'none';
+  if (pm) pm.style.display = 'none';
+  syncConfigReposMenuLayer();
+  return wasOpen;
+}
+window.closeAllConnectMenus = closeAllConnectMenus;
+
 function toggleConnectMenu(scope, event) {
   if (event) event.stopPropagation();
   const globalMenu = document.getElementById('connect-menu-global');
@@ -399,14 +435,12 @@ function toggleConnectMenu(scope, event) {
       projectMenu.style.display = projectMenu.style.display === 'block' ? 'none' : 'block';
     }
   }
+  syncConfigReposMenuLayer();
 }
 window.toggleConnectMenu = toggleConnectMenu;
 
 function triggerConnectFolder(type, scope) {
-  const globalMenu = document.getElementById('connect-menu-global');
-  const projectMenu = document.getElementById('connect-menu-project');
-  if (globalMenu) globalMenu.style.display = 'none';
-  if (projectMenu) projectMenu.style.display = 'none';
+  closeAllConnectMenus();
 
   if (scope === 'workspace') {
     const wsRoot = getActiveWorkspaceRoot();
@@ -430,10 +464,7 @@ window.replaceConnectedFolder = replaceConnectedFolder;
 // Close connect menus on click outside
 document.addEventListener('click', (e) => {
   if (!e.target.closest('.connect-dropdown-wrapper')) {
-    const gm = document.getElementById('connect-menu-global');
-    const pm = document.getElementById('connect-menu-project');
-    if (gm) gm.style.display = 'none';
-    if (pm) pm.style.display = 'none';
+    closeAllConnectMenus();
   }
 });
 
@@ -690,17 +721,44 @@ function renderEnvironmentSidebar() {
     }
   }
 
-  // Adapt quick-open config button labels between Antigravity and DSH
+  // Adapt quick-open config & folder button labels between Antigravity and DSH
   const cfgBtn = document.getElementById('btn-open-config-json');
   const plgBtn = document.getElementById('btn-open-plugins-json');
   const sklBtn = document.getElementById('btn-open-skills-json');
   const projPlgBtn = document.getElementById('btn-open-project-plugins-json');
   const projSklBtn = document.getElementById('btn-open-project-skills-json');
-  if (cfgBtn) cfgBtn.textContent = isDsh ? '⚙️ global.json' : ('⚙️ ' + t('openConfigJson', 'config.json'));
-  if (plgBtn) plgBtn.textContent = isDsh ? '🔌 sources.json' : ('🔌 ' + t('openPluginsJson', 'plugins.json'));
+  const openActiveBtn = document.getElementById('btn-open-active');
+  const openSkillsFolderBtn = document.getElementById('btn-open-skills-folder');
+  const openProjAgentsBtn = document.getElementById('btn-open-project-agents-folder');
+  if (cfgBtn) {
+    cfgBtn.textContent = isDsh ? '⚙️ global.json' : ('⚙️ ' + t('openConfigJson', 'config.json'));
+    cfgBtn.title = isDsh ? 'DSH project-sets global.json' : 'Antigravity native configuration (~/.gemini/config/config.json)';
+  }
+  if (plgBtn) {
+    plgBtn.textContent = isDsh ? '🔌 sources.json' : ('🔌 ' + t('openPluginsJson', 'plugins.json'));
+    plgBtn.title = isDsh ? 'DSH project-sets sources.json' : 'Plugins repositories (~/.gemini/config/plugins.json)';
+  }
   if (sklBtn) sklBtn.style.display = isDsh ? 'none' : '';
-  if (projPlgBtn) projPlgBtn.textContent = isDsh ? '🔌 .dsh/sets.json' : ('🔌 ' + t('openPluginsJson', 'plugins.json'));
+  if (projPlgBtn) {
+    projPlgBtn.textContent = isDsh ? '🔌 .dsh/sets.json' : ('🔌 ' + t('openPluginsJson', 'plugins.json'));
+    projPlgBtn.title = isDsh ? 'Workspace DSH manifest (.dsh/sets.json)' : 'Workspace plugins repositories (.agents/plugins.json)';
+  }
   if (projSklBtn) projSklBtn.style.display = isDsh ? 'none' : '';
+  if (openActiveBtn) {
+    openActiveBtn.textContent = isDsh
+      ? ('📁 ' + (window.LANG === 'en' ? 'DSH State Folder' : 'Папка состояния DSH'))
+      : ('📁 ' + t('openPluginsFolderBtn', 'Open Plugins folder'));
+    openActiveBtn.title = isDsh
+      ? ((dshStateInfo && dshStateInfo.stateDir) || '~/.dsh/profiles/web/project-sets')
+      : '~/.gemini/config/plugins';
+  }
+  if (openSkillsFolderBtn) openSkillsFolderBtn.style.display = isDsh ? 'none' : '';
+  if (openProjAgentsBtn) {
+    openProjAgentsBtn.textContent = isDsh
+      ? '📁 .dsh'
+      : ('📁 ' + t('openAgentsFolderBtn', '.agents folder'));
+    openProjAgentsBtn.title = isDsh ? 'Workspace .dsh folder' : 'Workspace .agents folder';
+  }
 
   if (isDsh && (currentTab === 'workflows' || currentTab === 'hooks')) {
     switchTab('active');

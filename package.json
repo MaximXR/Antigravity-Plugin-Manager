@@ -2,7 +2,7 @@
   "name": "antigravity-plugin-manager",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "1.2.28-dev",
+  "version": "1.2.28",
   "publisher": "MaximXR",
   "license": "MIT",
   "repository": {
@@ -37,6 +37,11 @@
   "contributes": {
     "commands": [
       {
+        "command": "antigravity-plugin-manager.open",
+        "title": "%command.open%",
+        "category": "Antigravity"
+      },
+      {
         "command": "antigravity-plugin-manager.refresh",
         "title": "%command.refresh%",
         "category": "Antigravity",
@@ -61,11 +66,6 @@
       {
         "command": "antigravity-plugin-manager.openSkillsJson",
         "title": "%command.openSkillsJson%",
-        "category": "Antigravity"
-      },
-      {
-        "command": "antigravity-plugin-manager.selectStorage",
-        "title": "%command.selectStorage%",
         "category": "Antigravity"
       },
       {
@@ -110,11 +110,6 @@
     "configuration": {
       "title": "Antigravity Plugin Manager",
       "properties": {
-        "antigravity-plugin-manager.storagePath": {
-          "type": "string",
-          "default": "",
-          "description": "%config.storagePath.description%"
-        },
         "antigravity-plugin-manager.language": {
           "type": "string",
           "enum": [

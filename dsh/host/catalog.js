@@ -4,9 +4,8 @@
  */
 import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { serverPoolKey } from './mcp-pool.js';
 import { readSkillRoot } from './skills.js';
-import { canonical, directoriesOf, fileStamp, firstText, isInside, markdownFiles, readJson, readJsonMutableObject, writeJsonAtomic } from './util.js';
+import { canonical, directoriesOf, fileStamp, isInside, markdownFiles, readJson, readJsonMutableObject, writeJsonAtomic } from './util.js';
 import { artifactCore } from './vendor.js';
 
 export const MANIFEST_VERSION = 2;
@@ -14,7 +13,6 @@ export const SOURCES_VERSION = 1;
 export const {
   SOURCE_KINDS,
   KIND_DEFAULT_ON,
-  MCP_MODES,
   DEFAULT_GLOBAL_MCP_MODE,
   DEDICATED_MCP_FILES,
   normalizeMcpMode,
@@ -25,9 +23,9 @@ export const {
   summarizeSetConfigMcpMode,
   buildMcpModeView,
   buildSwitchView,
+  normalizeMcpServerName,
+  toMcpClientConfig,
 } = artifactCore;
-
-const SERVER_NAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 
 export function sourceRows(raw) {
   return artifactCore.sourceRows(raw, canonical);
@@ -45,144 +43,8 @@ export function indexSourcesByPath(sources) {
   return map;
 }
 
-function normalizeServerName(raw) {
-  const cleaned = String(raw).trim().replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
-  const candidate = cleaned.slice(0, 32);
-  return SERVER_NAME_PATTERN.test(candidate) ? candidate : undefined;
-}
-
-function expandPluginRoot(text, setDir) {
-  if (typeof text !== 'string' || !setDir) return text;
-  return text.replace(/\$\{(?:CLAUDE_PLUGIN_ROOT|CURSOR_PLUGIN_ROOT|PLUGIN_ROOT|PLUGIN_DIR|PLUGIN_DATA)\}/g, setDir);
-}
-
-function stringMap(raw, setDir) {
-  const out = {};
-  for (const [key, value] of Object.entries(raw)) {
-    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-      out[key] = expandPluginRoot(String(value), setDir);
-    }
-  }
-  return out;
-}
-
-export function toMcpClientConfig(serverName, raw, setDir) {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const timeout = Number(raw.toolCallTimeoutMs);
-  const url = raw.url ?? raw.serverUrl ?? raw.httpUrl;
-  if (typeof url === 'string' && url.trim()) {
-    const config = { serverName, transport: 'streamable-http', url: expandPluginRoot(url.trim(), setDir) };
-    if (raw.headers && typeof raw.headers === 'object' && !Array.isArray(raw.headers)) {
-      config.headers = stringMap(raw.headers, setDir);
-    }
-    if (Number.isFinite(timeout) && timeout > 0) config.toolCallTimeoutMs = timeout;
-    return config;
-  }
-  if (typeof raw.command === 'string' && raw.command.trim()) {
-    const config = { serverName, transport: 'stdio', command: expandPluginRoot(raw.command.trim(), setDir) };
-    if (Array.isArray(raw.args)) config.args = raw.args.map(arg => expandPluginRoot(String(arg), setDir));
-    else if (typeof raw.args === 'string' && raw.args.trim()) config.args = [expandPluginRoot(raw.args.trim(), setDir)];
-    if (raw.env && typeof raw.env === 'object' && !Array.isArray(raw.env)) config.env = stringMap(raw.env, setDir);
-    if (typeof raw.cwd === 'string' && raw.cwd.trim()) config.cwd = expandPluginRoot(raw.cwd.trim(), setDir);
-    if (Number.isFinite(timeout) && timeout > 0) config.toolCallTimeoutMs = timeout;
-    return config;
-  }
-  return undefined;
-}
-
-function parseServerMap(raw, candidateLabel, setDir) {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { file: candidateLabel, servers: [], problems: [`${candidateLabel}: mcpServers must be an object`] };
-  }
-  const servers = [];
-  const problems = [];
-  const used = new Set();
-  for (const [key, value] of Object.entries(raw)) {
-    if (value !== null && typeof value === 'object' && value.enabled === false) continue;
-    let serverName = normalizeServerName(key);
-    if (serverName === undefined) {
-      problems.push(`${candidateLabel}: "${key}" is not a usable server name`);
-      continue;
-    }
-    if (used.has(serverName)) {
-      const base = serverName.slice(0, 28);
-      let suffix = 2;
-      while (used.has(`${base}-${suffix}`)) suffix += 1;
-      serverName = `${base}-${suffix}`;
-    }
-    const config = toMcpClientConfig(serverName, value, setDir);
-    if (config === undefined) {
-      problems.push(`${candidateLabel}: "${key}" names neither command nor url`);
-      continue;
-    }
-    const disabledTools = Array.isArray(value?.disabledTools)
-      ? value.disabledTools.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim())
-      : [];
-    const forceAllToolsEager = value?.force_all_tools_eager === true || value?.forceAllToolsEager === true;
-    const declaredMode = normalizeMcpMode(value?.mode ?? value?.loadingMode);
-    const eagerTools = [];
-    const lazyTools = [];
-    if (value?.tools !== null && typeof value?.tools === 'object' && !Array.isArray(value.tools)) {
-      for (const [toolName, toolCfg] of Object.entries(value.tools)) {
-        if (!toolName.trim() || toolCfg === null || typeof toolCfg !== 'object') continue;
-        if (toolCfg.eager === true) eagerTools.push(toolName.trim());
-        else if (toolCfg.eager === false) lazyTools.push(toolName.trim());
-      }
-      eagerTools.sort();
-      lazyTools.sort();
-    }
-    used.add(serverName);
-    servers.push({
-      name: serverName,
-      config,
-      disabledTools,
-      forceAllToolsEager,
-      declaredMode,
-      eagerTools,
-      lazyTools,
-      poolKey: serverPoolKey(config),
-    });
-  }
-  return { file: candidateLabel, servers, problems };
-}
-
 export function readSetServers(setDir) {
-  for (const candidate of ['mcp_config.json', '.mcp.json', 'mcp.json']) {
-    const path = join(setDir, candidate);
-    if (!existsSync(path)) continue;
-    const document = readJson(path);
-    if (document === null || typeof document !== 'object' || Array.isArray(document)) {
-      return { file: candidate, servers: [], problems: [`${candidate} is not a JSON object`] };
-    }
-    const raw = document.mcpServers ?? document.servers ?? {};
-    return parseServerMap(raw, candidate, setDir);
-  }
-
-  const manifestCandidates = [
-    'plugin.json',
-    join('.claude-plugin', 'plugin.json'),
-    join('.cursor-plugin', 'plugin.json'),
-    'gemini-extension.json',
-  ];
-  for (const candidate of manifestCandidates) {
-    const path = join(setDir, candidate);
-    if (!existsSync(path)) continue;
-    const document = readJson(path);
-    if (document === null || typeof document !== 'object' || Array.isArray(document)) continue;
-    if (document.mcpServers === undefined) continue;
-    if (typeof document.mcpServers === 'string' && document.mcpServers.trim()) {
-      const refPath = resolve(setDir, document.mcpServers.trim());
-      if (!isInside(refPath, setDir) || !existsSync(refPath)) continue;
-      const refDoc = readJson(refPath);
-      if (refDoc === null || typeof refDoc !== 'object' || Array.isArray(refDoc)) {
-        return { file: candidate, servers: [], problems: [`${candidate}: referenced MCP file is not a JSON object`] };
-      }
-      return parseServerMap(refDoc.mcpServers ?? refDoc.servers ?? {}, candidate, setDir);
-    }
-    return parseServerMap(document.mcpServers, candidate, setDir);
-  }
-
-  return { file: undefined, servers: [], problems: [] };
+  return artifactCore.readSetMcpServers(setDir, readJson);
 }
 
 export function sourceMismatch(path, kind) {
@@ -218,27 +80,13 @@ export function computeRulesSignature(setDir, ruleFiles) {
 export function scanStoreCatalog(storeRoots, skillCache, visitedSkillKeys) {
   const sets = [];
   const seen = new Set();
-  const readObj = filePath => {
-    const doc = readJson(filePath);
-    return doc !== null && typeof doc === 'object' && !Array.isArray(doc) ? doc : {};
-  };
 
   for (const storeDir of storeRoots) {
     for (const entry of directoriesOf(storeDir)) {
       const id = entry.toLowerCase();
       if (seen.has(id)) continue;
       const dir = join(storeDir, entry);
-      const pluginJson = readObj(join(dir, 'plugin.json'));
-      const cursorJson = readObj(join(dir, '.cursor-plugin', 'plugin.json'));
-      const claudeJson = readObj(join(dir, '.claude-plugin', 'plugin.json'));
-      const geminiJson = readObj(join(dir, 'gemini-extension.json'));
-      const serverJson = readObj(join(dir, 'server.json'));
-      const packageJson = readObj(join(dir, 'package.json'));
-
-      const selfDisabled = typeof pluginJson.disabled === 'boolean'
-        ? (pluginJson.disabled ? true : undefined)
-        : ([packageJson, cursorJson, claudeJson, geminiJson].some(m => m.disabled === true) ? true : undefined);
-
+      const meta = artifactCore.readSetManifestMeta(dir, entry, readJson);
       const serverInfo = readSetServers(dir);
       const skillRoot = readSkillRoot(join(dir, 'skills'), skillCache, visitedSkillKeys);
       const rules = markdownFiles(join(dir, 'rules'));
@@ -249,35 +97,11 @@ export function scanStoreCatalog(storeRoots, skillCache, visitedSkillKeys) {
       seen.add(id);
       sets.push({
         id: entry,
-        title: firstText(
-          pluginJson.displayName,
-          pluginJson.title,
-          cursorJson.displayName,
-          cursorJson.title,
-          claudeJson.displayName,
-          claudeJson.title,
-          packageJson.meta?.title,
-          geminiJson.displayName,
-          geminiJson.title,
-          pluginJson.name,
-          geminiJson.name,
-          cursorJson.name,
-          claudeJson.name,
-          serverJson.title,
-          entry,
-        ),
-        description: firstText(
-          pluginJson.description,
-          geminiJson.description,
-          cursorJson.description,
-          claudeJson.description,
-          packageJson.meta?.description,
-          packageJson.description,
-          serverJson.description,
-        ),
+        title: meta.title,
+        description: meta.description,
         path: dir,
         store: storeDir,
-        selfDisabled,
+        selfDisabled: meta.selfDisabled,
         rules,
         rulesSignature: computeRulesSignature(dir, rules),
         skills: skillRoot.usable,
@@ -291,7 +115,7 @@ export function scanStoreCatalog(storeRoots, skillCache, visitedSkillKeys) {
         servers: serverInfo.servers.map(server => server.name),
         serverDefs: serverInfo.servers,
         mcpConfigFile: serverInfo.file,
-        mcpConfigMode: summarizeSetConfigMcpMode(serverInfo.servers),
+        mcpConfigMode: serverInfo.mcpConfigMode,
         problems: serverInfo.problems,
       });
     }
@@ -319,68 +143,9 @@ export function writeSetMcpConfigMode(setDir, mcpConfigFile, mode) {
     throw new Error(`файл ${targetPath} не найден (режим файла можно записать только в выделенный mcp_config.json / .mcp.json / mcp.json)`);
   }
   const current = readJsonMutableObject(targetPath);
-  const containerKey = current.mcpServers && typeof current.mcpServers === 'object' && !Array.isArray(current.mcpServers)
-    ? 'mcpServers'
-    : (current.servers && typeof current.servers === 'object' && !Array.isArray(current.servers) ? 'servers' : undefined);
-  if (!containerKey) {
-    throw new Error(`${fileName}: отсутствует объект mcpServers`);
-  }
-
-  const nextContainer = {};
-  let changed = false;
-  for (const [srvKey, rawSrv] of Object.entries(current[containerKey])) {
-    if (rawSrv === null || typeof rawSrv !== 'object' || Array.isArray(rawSrv)) {
-      nextContainer[srvKey] = rawSrv;
-      continue;
-    }
-    const srv = { ...rawSrv };
-    const beforeJson = JSON.stringify(srv);
-    delete srv.forceAllToolsEager;
-    delete srv.loadingMode;
-
-    if (mode === 'eager') {
-      srv.force_all_tools_eager = true;
-      delete srv.mode;
-    } else if (mode === 'brief') {
-      delete srv.force_all_tools_eager;
-      srv.mode = 'brief';
-      if (srv.tools && typeof srv.tools === 'object' && !Array.isArray(srv.tools)) {
-        const cleanedTools = {};
-        for (const [tKey, tVal] of Object.entries(srv.tools)) {
-          if (tVal && typeof tVal === 'object' && !Array.isArray(tVal)) {
-            const copy = { ...tVal };
-            delete copy.eager;
-            if (Object.keys(copy).length > 0) cleanedTools[tKey] = copy;
-          }
-        }
-        if (Object.keys(cleanedTools).length > 0) srv.tools = cleanedTools;
-        else delete srv.tools;
-      }
-    } else if (mode === 'lazy' || mode === 'auto' || mode === null || mode === undefined) {
-      delete srv.force_all_tools_eager;
-      delete srv.mode;
-      if (srv.tools && typeof srv.tools === 'object' && !Array.isArray(srv.tools)) {
-        const cleanedTools = {};
-        for (const [tKey, tVal] of Object.entries(srv.tools)) {
-          if (tVal && typeof tVal === 'object' && !Array.isArray(tVal)) {
-            const copy = { ...tVal };
-            delete copy.eager;
-            if (Object.keys(copy).length > 0) cleanedTools[tKey] = copy;
-          }
-        }
-        if (Object.keys(cleanedTools).length > 0) srv.tools = cleanedTools;
-        else delete srv.tools;
-      }
-    } else {
-      throw new Error(`неизвестный режим MCP: ${String(mode)}`);
-    }
-
-    if (JSON.stringify(srv) !== beforeJson) changed = true;
-    nextContainer[srvKey] = srv;
-  }
+  const { changed, nextDoc } = artifactCore.applyMcpModeToServerContainer(current, mode, fileName);
 
   if (changed) {
-    const nextDoc = { ...current, [containerKey]: nextContainer };
     writeJsonAtomic(targetPath, nextDoc);
   }
 
@@ -456,7 +221,7 @@ export function createMcpSetFiles({
     }
   }
 
-  const srvName = normalizeServerName(serverName || cleanId);
+  const srvName = normalizeMcpServerName(serverName || cleanId);
   if (!srvName) {
     const err = new Error('Некорректное имя MCP-сервера (допустимы латинские буквы, цифры, _ и -)');
     err.statusCode = 400;

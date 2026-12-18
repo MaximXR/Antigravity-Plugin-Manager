@@ -1,61 +1,4 @@
-// Module: modals.js - Modals for conflicts, creation wizard, plugin updates, and live context
-
-// --- Conflicts Section ---
-function renderConflicts() {
-  const section = document.getElementById('conflict-section');
-  const container = document.getElementById('conflict-list');
-  
-  if (!section || !container) return;
-  
-  if (!conflictsList || conflictsList.length === 0) {
-    section.style.display = 'none';
-    container.innerHTML = '';
-    return;
-  }
-  
-  section.style.display = 'block';
-  container.innerHTML = conflictsList.map(c => {
-    const itemType = c.category === 'plugin' ? t('tabPlugins', 'Plugins') : (c.category === 'skill' ? t('tabSkills', 'Skills') : t('tabWorkflows', 'Workflows'));
-    
-    let warningText = t('conflictWarning', 'Conflict detected for {itemId}').replace('{itemId}', c.id);
-    
-    const showMerge = c.isDir && !c.isIdentical;
-    const showKeepBoth = !c.isDir && !c.isIdentical;
-    
-    return `
-      <div style="background: rgba(239, 68, 68, 0.05); border: 1px solid rgba(239, 68, 68, 0.15); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px;">
-        <div style="font-size: 11px; line-height: 1.4; color: #fda4af;">
-          <strong>[${itemType}]</strong> ${warningText}
-          ${c.isIdentical ? '<span style="color: #34d399; font-weight: 500; margin-left: 6px;">(' + t('copiesIdentical', 'Copies are identical') + ')</span>' : ''}
-        </div>
-        <div style="display: flex; flex-wrap: wrap; gap: 6px;">
-          <button class="btn" style="background: var(--success-gradient); padding: 4px 8px; font-size: 10px;" onclick="resolveConflict('${c.id}', '${c.category}', 'active', '${encodeURIComponent(c.activePath)}', '${encodeURIComponent(c.storagePath)}', ${c.isDir})">${t('btnKeepActive', 'Keep Active')}</button>
-          <button class="btn btn-secondary" style="padding: 4px 8px; font-size: 10px;" onclick="resolveConflict('${c.id}', '${c.category}', 'storage', '${encodeURIComponent(c.activePath)}', '${encodeURIComponent(c.storagePath)}', ${c.isDir})">${t('btnKeepStorage', 'Keep Storage')}</button>
-          ${showMerge ? `
-            <button class="btn" style="background: var(--primary-gradient); padding: 4px 8px; font-size: 10px;" onclick="resolveConflict('${c.id}', '${c.category}', 'merge', '${encodeURIComponent(c.activePath)}', '${encodeURIComponent(c.storagePath)}', ${c.isDir})">${t('btnMerge', 'Merge')}</button>
-          ` : ''}
-          ${showKeepBoth ? `
-            <button class="btn" style="background: var(--primary-gradient); padding: 4px 8px; font-size: 10px;" onclick="resolveConflict('${c.id}', '${c.category}', 'keepBoth', '${encodeURIComponent(c.activePath)}', '${encodeURIComponent(c.storagePath)}', ${c.isDir})">${t('btnKeepBoth', 'Keep Both')}</button>
-          ` : ''}
-        </div>
-      </div>
-    `;
-  }).join('');
-}
-window.renderConflicts = renderConflicts;
-
-function resolveConflict(id, category, resolution, activePath, storagePath, isDir) {
-  vscode.postMessage({
-    command: 'resolveConflict',
-    id: id,
-    category: category,
-    resolution: resolution,
-    activePath: decodeURIComponent(activePath),
-    storagePath: decodeURIComponent(storagePath),
-    isDir: isDir
-  });
-}
-window.resolveConflict = resolveConflict;
+// Module: modals.js - Modals for creation wizard, plugin updates, move, delete confirmation, and live context
 
 // --- Creation Wizard Modal ---
 const createModal = document.getElementById('create-modal');
@@ -67,8 +10,24 @@ const pluginFieldsContainer = document.getElementById('plugin-fields-container')
 const skillFieldsContainer = document.getElementById('skill-fields-container');
 const lblNameField = document.getElementById('lbl-name-field');
 const createErrorMsg = document.getElementById('create-error-msg');
+let createRequestInFlight = false;
+
+function resetCreateModalPending() {
+  createRequestInFlight = false;
+  const submitBtn = createModal ? createModal.querySelector('button[onclick="submitCreate()"]') : null;
+  if (submitBtn) submitBtn.disabled = false;
+}
+window.resetCreateModalPending = resetCreateModalPending;
+
+function onCreateItemCommitted() {
+  if (!createRequestInFlight) return;
+  resetCreateModalPending();
+  closeCreateModal();
+}
+window.onCreateItemCommitted = onCreateItemCommitted;
 
 function openCreateModal(presetCategory = null, presetTargetType = null, presetTargetId = null) {
+  resetCreateModalPending();
   if (createErrorMsg) {
     createErrorMsg.style.display = 'none';
     createErrorMsg.textContent = '';
@@ -96,12 +55,20 @@ function openCreateModal(presetCategory = null, presetTargetType = null, presetT
   const resEl = document.getElementById('create-resources');
   if (resEl) resEl.checked = false;
   
+  const isDsh = activeRuntimeTarget === 'dsh';
+  if (createCategorySelect) {
+    const wfOpt = createCategorySelect.querySelector('option[value="workflow"]');
+    if (wfOpt) {
+      wfOpt.hidden = isDsh;
+      wfOpt.disabled = isDsh;
+    }
+  }
   let defaultCat = 'plugin';
-  if (presetCategory) {
+  if (presetCategory && !(isDsh && presetCategory === 'workflow')) {
     defaultCat = presetCategory;
   } else if (currentTab === 'skills') {
     defaultCat = 'skill';
-  } else if (currentTab === 'workflows') {
+  } else if (currentTab === 'workflows' && !isDsh) {
     defaultCat = 'workflow';
   } else if (currentTab === 'rules') {
     defaultCat = 'rule';
@@ -115,7 +82,10 @@ function openCreateModal(presetCategory = null, presetTargetType = null, presetT
   if (presetTargetType && createTargetSelect) {
     for (let i = 0; i < createTargetSelect.options.length; i++) {
       const opt = createTargetSelect.options[i];
-      const isPluginMatch = presetTargetType === 'plugin' && opt.getAttribute('data-id') === presetTargetId;
+      const isPluginMatch = presetTargetType === 'plugin' && (
+        opt.getAttribute('data-id') === presetTargetId ||
+        opt.getAttribute('data-plugin-id') === presetTargetId
+      );
       const isWorkspaceMatch = presetTargetType === 'workspace' && opt.getAttribute('data-id') === presetTargetId;
       const isConnectedMatch = presetTargetType === 'connected' && opt.getAttribute('data-id') === presetTargetId;
       const isGlobalMatch = presetTargetType === 'global';
@@ -132,6 +102,9 @@ function openCreateModal(presetCategory = null, presetTargetType = null, presetT
 window.openCreateModal = openCreateModal;
 
 function closeCreateModal() {
+  createRequestInFlight = false;
+  const submitBtn = createModal ? createModal.querySelector('button[onclick="submitCreate()"]') : null;
+  if (submitBtn) submitBtn.disabled = false;
   if (createModal) createModal.style.display = 'none';
 }
 window.closeCreateModal = closeCreateModal;
@@ -139,23 +112,26 @@ window.closeCreateModal = closeCreateModal;
 function handleCategoryChange() {
   if (!createCategorySelect || !createTargetSelect) return;
   const category = createCategorySelect.value;
-  createTargetSelect.innerHTML = '';
+  const isDsh = activeRuntimeTarget === 'dsh';
+  createTargetSelect.replaceChildren();
   
-  if (category !== 'rule') {
+  if (category !== 'rule' && !isDsh) {
     const globalOption = document.createElement('option');
     globalOption.value = 'global';
     globalOption.textContent = t('optGlobalOption', 'Global');
     createTargetSelect.appendChild(globalOption);
   }
   
-  workspaceFoldersList.forEach(folder => {
-    const opt = document.createElement('option');
-    opt.value = 'workspace';
-    opt.setAttribute('data-id', folder.fsPath);
-    let optText = t('optWorkspace', 'Workspace: {name}').replace('{name}', folder.name);
-    opt.textContent = optText;
-    createTargetSelect.appendChild(opt);
-  });
+  if (!isDsh || category === 'rule') {
+    workspaceFoldersList.forEach(folder => {
+      const opt = document.createElement('option');
+      opt.value = 'workspace';
+      opt.setAttribute('data-id', folder.fsPath);
+      let optText = t('optWorkspace', 'Workspace: {name}').replace('{name}', folder.name);
+      opt.textContent = optText;
+      createTargetSelect.appendChild(opt);
+    });
+  }
 
   // Connected folders (from plugins.json / skills.json)
   const relevantConnected = (connectedFoldersList || []).filter(cf => {
@@ -185,7 +161,8 @@ function handleCategoryChange() {
       if (p.isBuiltin || p.isProtected) return;
       const opt = document.createElement('option');
       opt.value = 'plugin';
-      opt.setAttribute('data-id', p.id);
+      opt.setAttribute('data-id', p.physicalPath || p.id);
+      opt.setAttribute('data-plugin-id', p.id);
       let optText = t('optPlugin', 'Plugin: {name}').replace('{name}', p.displayName);
       opt.textContent = optText;
       createTargetSelect.appendChild(opt);
@@ -231,7 +208,11 @@ function submitCreate() {
   const category = createCategorySelect ? createCategorySelect.value : '';
   const targetOption = createTargetSelect ? createTargetSelect.options[createTargetSelect.selectedIndex] : null;
   if (!targetOption) {
-    showCreateError('No destination selected.');
+    showCreateError(activeRuntimeTarget === 'dsh'
+      ? (window.LANG === 'en'
+          ? 'Connect a DSH plugins/skills folder first to create items.'
+          : 'Сначала подключите библиотеку плагинов/навыков DSH для создания элемента.')
+      : 'No destination selected.');
     return;
   }
   const targetType = targetOption.value;
@@ -263,6 +244,10 @@ function submitCreate() {
     return;
   }
 
+  createRequestInFlight = true;
+  const submitBtn = createModal ? createModal.querySelector('button[onclick="submitCreate()"]') : null;
+  if (submitBtn) submitBtn.disabled = true;
+
   setSyncingState(2100);
   vscode.postMessage({
     command: 'createItem',
@@ -280,37 +265,8 @@ function submitCreate() {
     createDocs,
     createResources
   });
-  
-  closeCreateModal();
 }
 window.submitCreate = submitCreate;
-
-// ─── Edit Plugin In-Place Routing ─────────────────────────────────────────────
-function openEditPluginModal(pluginId, focusField = null) {
-  const targetId = pluginId || activePluginId;
-  if (!targetId) return;
-  if (typeof openPluginDetails === 'function' && targetId !== activePluginId) {
-    openPluginDetails(targetId);
-  }
-  if (typeof enterHeroEditMode === 'function') {
-    enterHeroEditMode(focusField);
-  }
-}
-window.openEditPluginModal = openEditPluginModal;
-
-function closeEditPluginModal() {
-  if (typeof exitHeroEditMode === 'function') {
-    exitHeroEditMode();
-  }
-}
-window.closeEditPluginModal = closeEditPluginModal;
-
-function submitEditPlugin() {
-  if (typeof saveHeroInlineEdit === 'function') {
-    saveHeroInlineEdit();
-  }
-}
-window.submitEditPlugin = submitEditPlugin;
 
 function showCreateError(msg) {
   if (createErrorMsg) {
@@ -578,7 +534,11 @@ window.renderLiveContextModal = renderLiveContextModal;
 function updateToolbarBadge() {
   const badge = document.getElementById('update-count-badge');
   if (!badge) return;
-  const count = updatesData && typeof updatesData.updatesCount === 'number' ? updatesData.updatesCount : 0;
+  const count = updatesData
+    ? (typeof updatesData.totalAvailableUpdates === 'number'
+        ? updatesData.totalAvailableUpdates
+        : (typeof updatesData.updatesCount === 'number' ? updatesData.updatesCount : 0))
+    : 0;
   if (count > 0) {
     badge.textContent = String(count);
     badge.style.display = 'inline-block';
@@ -616,7 +576,11 @@ function openPluginUpdateModal(pluginId, event) {
   const uInfo = updatesData && updatesData.updates ? (updatesData.updates[pluginId] || (p && updatesData.updates[p.id]) || (p && updatesData.updates[p.name])) : null;
   const currentVer = p.version || '1.0.0';
   const newVer = uInfo && uInfo.remoteVersion ? uInfo.remoteVersion : currentVer;
-  const repoUrl = uInfo && uInfo.repoUrl ? uInfo.repoUrl : (p.repository || '');
+  const resolvedRepo = (uInfo && uInfo.repoUrl && typeof uInfo.repoUrl === 'string' && /^https?:\/\//i.test(uInfo.repoUrl))
+    ? { url: uInfo.repoUrl, label: uInfo.repoUrl.replace(/^https?:\/\/(?:www\.)?github\.com\//i, '') }
+    : (typeof resolveItemRepoUrl === 'function' ? resolveItemRepoUrl(p) : null);
+  const repoUrl = resolvedRepo ? resolvedRepo.url : '';
+  const repoLabel = resolvedRepo ? resolvedRepo.label : '';
   const isGit = !!(uInfo && uInfo.hasGitDir);
   
   const titleEl = document.getElementById('update-modal-title');
@@ -647,7 +611,7 @@ function openPluginUpdateModal(pluginId, event) {
       <div style="display: flex; flex-direction: column; gap: 6px; background: rgba(0,0,0,0.2); border: 1px solid var(--border-glass); border-radius: 8px; padding: 10px 14px;">
         <div style="display: flex; justify-content: space-between; align-items: center;">
           <span style="color: var(--text-muted); font-size: 11px;">${t('repoUrl', 'Repository')}:</span>
-          ${repoUrl ? `<a href="${escapeQuotes(repoUrl)}" target="_blank" style="color: #60a5fa; text-decoration: none; font-size: 11px;">${escapeHtml(repoUrl.replace('https://github.com/', ''))} ↗</a>` : `<span style="font-size: 11px; color: var(--text-muted);">—</span>`}
+          ${repoUrl ? `<a href="${escapeHtml(repoUrl)}" target="_blank" onclick="openExternalUrl('${escapeQuotes(repoUrl)}', event)" style="color: #60a5fa; text-decoration: none; font-size: 11px;">${escapeHtml(repoLabel)} ↗</a>` : `<span style="font-size: 11px; color: var(--text-muted);">—</span>`}
         </div>
         <div style="display: flex; justify-content: space-between; align-items: center;">
           <span style="color: var(--text-muted); font-size: 11px;">${t('updateMethod', 'Update method')}:</span>
@@ -958,5 +922,166 @@ function openAppUpdateReleasePage() {
   }
 }
 window.openAppUpdateReleasePage = openAppUpdateReleasePage;
+
+// --- Unified Delete Confirmation Modal ---
+let pendingDeletePayload = null;
+
+function openDeleteConfirmModal(payload) {
+  const modal = document.getElementById('delete-confirm-modal');
+  if (!modal || !payload) return;
+  pendingDeletePayload = payload;
+
+  const isRu = window.LANG !== 'en';
+  const titleEl = document.getElementById('delete-confirm-title');
+  const subtitleEl = document.getElementById('delete-confirm-subtitle');
+  const msgEl = document.getElementById('delete-confirm-message');
+  const pathEl = document.getElementById('delete-confirm-path-box');
+  const nestedBox = document.getElementById('delete-confirm-nested-options');
+  const nestedTitle = document.getElementById('delete-confirm-nested-title');
+  const optAllLabel = document.getElementById('delete-opt-all-label');
+  const optGlobalLabel = document.getElementById('delete-opt-global-label');
+  const optWsRow = document.getElementById('delete-opt-workspace-row');
+  const optWsLabel = document.getElementById('delete-opt-workspace-label');
+
+  const categoryLabelsRu = {
+    plugin: 'плагин',
+    skill: 'навык',
+    workflow: 'воркфлоу',
+    rule: 'правило',
+    hook: 'хук из hooks.json',
+    mcp: 'MCP-сервер из конфигурации'
+  };
+  const categoryLabelsEn = {
+    plugin: 'plugin',
+    skill: 'skill',
+    workflow: 'workflow',
+    rule: 'rule',
+    hook: 'hook entry from hooks.json',
+    mcp: 'MCP server entry from config'
+  };
+  const catWord = (isRu ? categoryLabelsRu : categoryLabelsEn)[payload.category] || payload.category;
+  const targetName = payload.displayName || payload.itemId || payload.hookName || payload.serverName || '';
+
+  if (titleEl) {
+    titleEl.textContent = payload.customTitle || (isRu ? 'Подтверждение удаления' : 'Confirm Deletion');
+  }
+  if (subtitleEl) {
+    subtitleEl.textContent = targetName;
+  }
+  if (msgEl) {
+    msgEl.textContent = payload.customMessage || (isRu
+      ? `Вы действительно хотите безвозвратно удалить ${catWord} «${targetName}»?`
+      : `Are you sure you want to permanently delete ${catWord} "${targetName}"?`);
+  }
+  if (pathEl) {
+    pathEl.textContent = payload.physicalPath || '—';
+    pathEl.style.display = payload.physicalPath ? 'block' : 'none';
+  }
+
+  let hasNestedSkills = false;
+  if (payload.kind === 'item' && payload.category === 'plugin') {
+    const plg = (pluginsData || []).find(p => p.id === payload.itemId || (payload.physicalPath && p.physicalPath === payload.physicalPath));
+    hasNestedSkills = Boolean(plg && Array.isArray(plg.skills) && plg.skills.length > 0);
+  }
+
+  const radios = modal.querySelectorAll('input[name="delete-nested-skills-mode"]');
+  radios.forEach(r => { r.checked = (r.value === 'delete_all'); });
+
+  if (nestedBox) {
+    if (hasNestedSkills) {
+      nestedBox.style.display = 'flex';
+      if (nestedTitle) {
+        nestedTitle.textContent = isRu
+          ? '⚠️ Внутри плагина есть вложенные навыки:'
+          : '⚠️ This plugin contains nested skills:';
+      }
+      if (optAllLabel) {
+        optAllLabel.textContent = isRu
+          ? 'Удалить плагин целиком вместе со всеми навыками'
+          : 'Delete entire plugin including nested skills';
+      }
+      if (optGlobalLabel) {
+        const optGlobalRow = optGlobalLabel.closest('label');
+        const isDsh = activeRuntimeTarget === 'dsh';
+        const hasDshSkillLib = !isDsh || (connectedFoldersList || []).some(cf => cf && (cf.type === 'skill' || cf.category === 'skills'));
+        if (optGlobalRow) optGlobalRow.style.display = hasDshSkillLib ? 'flex' : 'none';
+        optGlobalLabel.textContent = isRu
+          ? (isDsh ? 'Перенести навыки в библиотеку навыков DSH и удалить плагин' : 'Перенести навыки в глобальную папку и удалить плагин')
+          : (isDsh ? 'Move nested skills to DSH skills library before deleting' : 'Move nested skills to Global skills before deleting');
+      }
+      const hasWs = activeRuntimeTarget !== 'dsh' && Array.isArray(workspaceFoldersList) && workspaceFoldersList.length > 0;
+      if (optWsRow) {
+        optWsRow.style.display = hasWs ? 'flex' : 'none';
+      }
+      if (optWsLabel) {
+        optWsLabel.textContent = isRu
+          ? 'Перенести навыки в текущий проект (.agents/skills) и удалить плагин'
+          : 'Move nested skills to active Workspace (.agents/skills) before deleting';
+      }
+    } else {
+      nestedBox.style.display = 'none';
+    }
+  }
+
+  modal.style.display = 'flex';
+}
+window.openDeleteConfirmModal = openDeleteConfirmModal;
+
+function closeDeleteConfirmModal() {
+  const modal = document.getElementById('delete-confirm-modal');
+  if (modal) modal.style.display = 'none';
+  pendingDeletePayload = null;
+}
+window.closeDeleteConfirmModal = closeDeleteConfirmModal;
+
+function confirmDeleteModalAction() {
+  const payload = pendingDeletePayload;
+  if (!payload) {
+    closeDeleteConfirmModal();
+    return;
+  }
+  const modal = document.getElementById('delete-confirm-modal');
+  let moveSkillsTo = null;
+  if (modal && payload.kind === 'item' && payload.category === 'plugin') {
+    const selectedRadio = modal.querySelector('input[name="delete-nested-skills-mode"]:checked');
+    if (selectedRadio && (selectedRadio.value === 'global' || selectedRadio.value === 'workspace')) {
+      moveSkillsTo = selectedRadio.value;
+    }
+  }
+
+  closeDeleteConfirmModal();
+  setSyncingState(2100);
+
+  if (payload.kind === 'customFolder') {
+    vscode.postMessage({
+      command: 'removeCustomWorkspaceFolder',
+      folderPath: payload.physicalPath
+    });
+  } else if (payload.kind === 'hook') {
+    vscode.postMessage({
+      command: 'deleteHook',
+      hookName: payload.hookName,
+      physicalPath: payload.physicalPath
+    });
+  } else if (payload.kind === 'mcp') {
+    vscode.postMessage({
+      command: 'deleteMcpServer',
+      serverName: payload.serverName,
+      physicalPath: payload.physicalPath
+    });
+  } else {
+    vscode.postMessage({
+      command: 'deleteItem',
+      category: payload.category,
+      itemId: payload.itemId,
+      id: payload.itemId,
+      displayName: payload.displayName,
+      physicalPath: payload.physicalPath,
+      confirmed: true,
+      moveSkillsTo: moveSkillsTo
+    });
+  }
+}
+window.confirmDeleteModalAction = confirmDeleteModalAction;
 
 

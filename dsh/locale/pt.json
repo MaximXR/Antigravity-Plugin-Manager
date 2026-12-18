@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Plugins e Habilidades do Projeto (AI Plugin Manager)",
+    "description": "Gerenciador unificado de plugins, habilidades, regras e pool Host MCP compartilhado (modos Lazy/Brief/Eager estáveis em cache + inspetor de ferramentas do chat)."
+  }
+}

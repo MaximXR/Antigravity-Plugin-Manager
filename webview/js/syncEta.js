@@ -125,6 +125,79 @@ function handleSyncStatus(msg) {
 }
 window.handleSyncStatus = handleSyncStatus;
 
+let errorToastTimeout = null;
+
+function showOutOfFlowErrorToast(errorMsg) {
+  if (!errorMsg || typeof document === 'undefined') return;
+  let container = document.getElementById('apm-error-toast-container');
+  if (!container) {
+    container = document.createElement('div');
+    container.id = 'apm-error-toast-container';
+    container.style.cssText = 'position: fixed; bottom: 18px; right: 18px; z-index: 3200; pointer-events: none; display: flex; flex-direction: column; gap: 8px; max-width: min(440px, calc(100vw - 36px));';
+    document.body.appendChild(container);
+  }
+  container.replaceChildren();
+
+  const card = document.createElement('div');
+  card.setAttribute('role', 'alert');
+  card.style.cssText = 'pointer-events: auto; background-color: #2a1215; border: 1px solid #ef4444; color: #fecaca; border-radius: 10px; padding: 10px 14px; font-size: 12px; line-height: 1.45; box-shadow: 0 10px 28px rgba(0,0,0,0.45); display: flex; align-items: flex-start; gap: 10px;';
+
+  const icon = document.createElement('span');
+  icon.textContent = '❌';
+  icon.style.cssText = 'flex-shrink: 0; font-size: 13px; line-height: 1.3;';
+
+  const body = document.createElement('div');
+  body.textContent = String(errorMsg);
+  body.style.cssText = 'flex: 1; word-break: break-word;';
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.textContent = '✕';
+  closeBtn.style.cssText = 'background: transparent; border: none; color: #fca5a5; cursor: pointer; font-size: 12px; padding: 0 2px; line-height: 1.2; flex-shrink: 0;';
+  closeBtn.onclick = () => {
+    container.replaceChildren();
+  };
+
+  card.appendChild(icon);
+  card.appendChild(body);
+  card.appendChild(closeBtn);
+  container.appendChild(card);
+
+  if (errorToastTimeout) clearTimeout(errorToastTimeout);
+  errorToastTimeout = setTimeout(() => {
+    container.replaceChildren();
+  }, 7000);
+}
+window.showOutOfFlowErrorToast = showOutOfFlowErrorToast;
+
+function cancelSyncingStateOnError(errorMsg) {
+  if (syncCountdownInterval) {
+    clearInterval(syncCountdownInterval);
+    syncCountdownInterval = null;
+  }
+  if (syncHideTimeout) {
+    clearTimeout(syncHideTimeout);
+    syncHideTimeout = null;
+  }
+  currentSyncSkillsCount = 0;
+  syncRemainingMs = 0;
+
+  const badge = document.getElementById('sync-status-badge');
+  const text = document.getElementById('sync-status-text');
+  const strip = document.getElementById('sync-status-strip');
+  const softApplyBtn = document.getElementById('btn-sync-soft-apply');
+  if (softApplyBtn) softApplyBtn.style.display = 'none';
+  if (badge && text) {
+    badge.style.display = 'none';
+    badge.style.opacity = '1';
+    if (strip) strip.style.display = 'none';
+  }
+  if (errorMsg) {
+    showOutOfFlowErrorToast(errorMsg);
+  }
+}
+window.cancelSyncingStateOnError = cancelSyncingStateOnError;
+
 // Active Item Toggle & Auto-Recovery Engine
 const activeToggleTimers = new Map();
 
@@ -151,12 +224,6 @@ function trackItemLoading(itemId) {
       const cb = switchEl.querySelector('input[type="checkbox"]');
       if (cb) cb.disabled = false;
     }
-    const dSwitch = document.getElementById('detail-switch-container');
-    const dLoader = document.getElementById('detail-loader');
-    if (dSwitch && dLoader) {
-      dLoader.style.display = 'none';
-      dSwitch.style.display = 'block';
-    }
   }, 2500);
 
   activeToggleTimers.set(itemId, timer);
@@ -169,12 +236,5 @@ function clearAllItemLoaders() {
   document.querySelectorAll('[id^="loader-"]').forEach(el => el.style.display = 'none');
   document.querySelectorAll('[id^="switch-container-"]').forEach(el => el.style.display = 'block');
   document.querySelectorAll('input[type="checkbox"]').forEach(cb => cb.disabled = false);
-
-  const dLoader = document.getElementById('detail-loader');
-  const dSwitch = document.getElementById('detail-switch-container');
-  if (dLoader && dSwitch) {
-    dLoader.style.display = 'none';
-    dSwitch.style.display = 'block';
-  }
 }
 window.clearAllItemLoaders = clearAllItemLoaders;

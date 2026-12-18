@@ -16,3 +16,12 @@ dsh/**
 *.tgz
 test/**
 core/**
+AGENTS.md
+docs/**
+Idea.txt
+.vscode/**
+resources/icon.ico
+resources/screenshot-active-context.png
+resources/screenshot-dashboard.png
+resources/screenshot-sidebar-en.png
+resources/screenshot-sidebar-ru.png

@@ -1,30 +1,17 @@
-let vscode;
-try {
-  vscode = require('vscode');
-} catch (e) {
-  vscode = require('./vscodeShim');
-}
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { execFileSync } = require('child_process');
 const {
   logDebug,
-  areDirsIdentical,
-  areFilesIdentical,
   getSkillMdPath,
-  parseFrontmatter,
   readPluginInfo,
   readSkillInfo,
   readWorkflowInfo,
   getBuiltinPath,
-  getBuiltinPaths,
-  getRuntimeTarget,
   isIdeRuntime,
   getAntigravityIdePath,
   getActivePluginsPath,
   getActiveSkillsPath,
-  getActiveWorkflowsPath,
   getGlobalPluginsJsonPath,
   getGlobalSkillsJsonPath,
   getWorkspacePluginConfigPath,
@@ -34,7 +21,6 @@ const {
   resolveJsonConfigPath,
   isPatternMatch,
   getAntigravityPluginConfigState,
-  isAntigravityPluginGloballyEnabled,
   isPathInJsonConfigEntries,
   isNameExcludedInJsonConfig,
   getWorkspaceCustomizationDirs,
@@ -42,14 +28,11 @@ const {
   inspectRuleFile,
   RULE_PER_FILE_BYTE_LIMIT,
   RULES_AGGREGATE_TOKEN_BUDGET,
-  getMarkdownFilesRecursive
+  getMarkdownFilesRecursive,
+  extractHooksEntries,
+  sharedArtifactCore
 } = require('./fsUtils');
 const engineOracle = require('./engineOracle');
-
-// Scan conflicts between active and storage folders (legacy stub, no storage conflicts in native mode)
-function scanConflicts() {
-  return [];
-}
 
 function attachPluginActivationState(p, workspaceRoots = [], targetOverride = null) {
   const pluginDirName = p.rawId || p.id || path.basename(p.physicalPath);
@@ -680,9 +663,10 @@ function scanWorkflows(activePath) {
 // Scan local workspace workflows: <wsRoot>/{.agents,.agent,_agents,_agent}/workflows/
 function scanLocalWorkflows(workspaceRoots = []) {
   const localWorkflows = [];
-  const roots = (Array.isArray(workspaceRoots) && workspaceRoots.length > 0)
-    ? workspaceRoots.map(r => (typeof r === 'string' ? r : (r.fsPath || (r.uri ? r.uri.fsPath : '')))).filter(Boolean)
-    : (vscode.workspace.workspaceFolders ? vscode.workspace.workspaceFolders.map(f => f.uri.fsPath) : []);
+  if (!Array.isArray(workspaceRoots) || workspaceRoots.length === 0) return localWorkflows;
+  const roots = workspaceRoots
+    .map(r => (typeof r === 'string' ? r : (r && (r.fsPath || (r.uri ? r.uri.fsPath : '')))))
+    .filter(Boolean);
 
   if (roots.length === 0) return localWorkflows;
   const seenPaths = new Set();
@@ -720,12 +704,13 @@ function scanLocalWorkflows(workspaceRoots = []) {
   return localWorkflows;
 }
 
-// Scan Built-in workflows from Antigravity IDE
-function scanBuiltinWorkflows() {
+// Scan Built-in workflows from Antigravity IDE / Desktop
+function scanBuiltinWorkflows(targetOverride = null) {
   const builtinWorkflows = [];
+  const builtinBase = getBuiltinPath(targetOverride);
   const dirsToCheck = [
-    path.join(getBuiltinPath(), 'workflows'),
-    path.join(getBuiltinPath(), 'global_workflows')
+    path.join(builtinBase, 'workflows'),
+    path.join(builtinBase, 'global_workflows')
   ];
   for (const dir of dirsToCheck) {
     if (fs.existsSync(dir)) {
@@ -901,7 +886,7 @@ function parseRulesJsonManifest(rulesJsonPath, defaultBaseDir, visited = new Set
 }
 
 // Scan all rules across Global (GEMINI.md, AGENTS.md, ~/.gemini/config/rules, rules.json), Builtin, Workspaces, and Plugins
-function scanAllRules(workspaceRoots, plugins) {
+function scanAllRules(workspaceRoots, plugins, targetOverride = null) {
   const allRules = [];
   const seenRulePaths = new Set();
   const homeDir = os.homedir();
@@ -1055,10 +1040,10 @@ function scanAllRules(workspaceRoots, plugins) {
     }, inspected, true, isExcl));
   }
 
-  // 2. Builtin rules (if any in builtin/rules or antigravity-ide/rules)
+  // 2. Builtin rules (builtin/rules, plus antigravity-ide/rules strictly in IDE mode)
   const builtinRulesDirs = [
-    path.join(getBuiltinPath(), 'rules'),
-    path.join(getAntigravityIdePath(), 'rules')
+    path.join(getBuiltinPath(targetOverride), 'rules'),
+    ...(isIdeRuntime(targetOverride) ? [path.join(getAntigravityIdePath(), 'rules')] : [])
   ];
   for (const bDir of builtinRulesDirs) {
     if (fs.existsSync(bDir)) {
@@ -1338,15 +1323,20 @@ function scanAllRules(workspaceRoots, plugins) {
 }
 
 // Scan all MCP servers across Global, Built-in, Workspaces, and Plugins
-function scanAllMcpServers(workspaceRoots, plugins) {
+function scanAllMcpServers(workspaceRoots, plugins, targetOverride = null) {
   const allMcp = [];
 
   function parseMcpFile(filePath, source, sourceLabel, isEnabled = true, pluginId = null, isProtected = false, isBuiltin = false) {
     if (!fs.existsSync(filePath)) return;
     try {
       const content = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      if (content && content.mcpServers && typeof content.mcpServers === 'object') {
-        for (const [serverName, conf] of Object.entries(content.mcpServers)) {
+      const serversMap = content && !Array.isArray(content) && (
+        (content.mcpServers && typeof content.mcpServers === 'object' && !Array.isArray(content.mcpServers) ? content.mcpServers : null) ||
+        (content.servers && typeof content.servers === 'object' && !Array.isArray(content.servers) ? content.servers : null)
+      );
+      if (serversMap) {
+        for (const [serverName, conf] of Object.entries(serversMap)) {
+          if (!conf || typeof conf !== 'object' || Array.isArray(conf)) continue;
           if (allMcp.some(m => m.name === serverName && m.physicalPath.toLowerCase() === filePath.toLowerCase())) {
             continue;
           }
@@ -1359,7 +1349,7 @@ function scanAllMcpServers(workspaceRoots, plugins) {
             command: conf.command || '',
             args: Array.isArray(conf.args) ? conf.args : [],
             env: conf.env || {},
-            serverUrl: conf.serverUrl || '',
+            serverUrl: conf.serverUrl || conf.url || conf.httpUrl || '',
             physicalPath: filePath,
             source: source,
             sourceLabel: sourceLabel,
@@ -1381,7 +1371,7 @@ function scanAllMcpServers(workspaceRoots, plugins) {
   const homeDir = os.homedir();
   const ideMcpPath = path.join(getAntigravityIdePath(), 'mcp_config.json');
   const geminiConfigMcp = path.join(homeDir, '.gemini', 'config', 'mcp_config.json');
-  const ideMode = isIdeRuntime();
+  const ideMode = isIdeRuntime(targetOverride);
 
   if (ideMode) {
     parseMcpFile(ideMcpPath, 'global', 'Global (IDE)', true, null, false, false);
@@ -1393,7 +1383,7 @@ function scanAllMcpServers(workspaceRoots, plugins) {
   }
 
   // 3. Builtin / System level (only if actually in active host's builtin folder)
-  const builtinMcp = path.join(getBuiltinPath(), 'mcp_config.json');
+  const builtinMcp = path.join(getBuiltinPath(targetOverride), 'mcp_config.json');
   if (fs.existsSync(builtinMcp)) {
     parseMcpFile(builtinMcp, 'builtin', 'Built-in', true, null, true, true);
   }
@@ -1414,9 +1404,8 @@ function scanAllMcpServers(workspaceRoots, plugins) {
     for (const p of plugins) {
       const pPath = p.physicalPath || '';
       if (pPath) {
-        const primaryMcp = path.join(pPath, 'mcp_config.json');
-        const altMcp = path.join(pPath, 'mcp.json');
-        const targetMcpFile = fs.existsSync(primaryMcp) ? primaryMcp : (fs.existsSync(altMcp) ? altMcp : null);
+        const mcpCandidates = [...sharedArtifactCore.DEDICATED_MCP_FILES].map((f) => path.join(pPath, f));
+        const targetMcpFile = mcpCandidates.find((f) => fs.existsSync(f)) || null;
         if (targetMcpFile) {
           parseMcpFile(targetMcpFile, 'plugin', p.displayName || p.name, p.isEnabled, p.id, Boolean(p.isBuiltin || p.isProtected), Boolean(p.isBuiltin));
         }
@@ -1429,55 +1418,36 @@ function scanAllMcpServers(workspaceRoots, plugins) {
 }
 
 // Scan all Hooks across Global, Builtin, Workspaces, and Plugins
-function scanAllHooks(workspaceRoots, plugins) {
+function scanAllHooks(workspaceRoots, plugins, targetOverride = null) {
   const allHooks = [];
 
   function parseHooksFile(filePath, source, sourceLabel, isPluginEnabled = true, pluginId = null, isProtected = false, isBuiltin = false) {
     if (!fs.existsSync(filePath)) return;
     try {
       const content = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      if (content && typeof content === 'object') {
-        for (const [hookName, hookData] of Object.entries(content)) {
-          if (typeof hookData !== 'object' || hookData === null) continue;
-          
-          const events = [];
-          ['PreToolUse', 'PostToolUse', 'PreInvocation', 'PostInvocation', 'Stop'].forEach(ev => {
-            if (hookData[ev]) events.push(ev);
-          });
-
-          let cmd = '';
-          for (const ev of events) {
-            const arr = hookData[ev];
-            if (Array.isArray(arr) && arr.length > 0) {
-              const item = arr[0];
-              if (item.command) cmd = item.command;
-              else if (Array.isArray(item.hooks) && item.hooks.length > 0 && item.hooks[0].command) {
-                cmd = item.hooks[0].command;
-              }
-              if (cmd) break;
-            }
-          }
-
-          const isHookActive = hookData.enabled !== false;
-          allHooks.push({
-            id: `${source}-${hookName}`,
-            name: hookName,
-            displayName: hookName,
-            command: cmd,
-            events: events,
-            enabled: isHookActive,
-            isHookActive: isHookActive,
-            isEnabled: isPluginEnabled && isHookActive,
-            physicalPath: filePath,
-            source: source,
-            sourceLabel: sourceLabel,
-            pluginId: pluginId,
-            isProtected: isProtected,
-            isBuiltin: isBuiltin,
-            isWorkspace: source === 'workspace',
-            isPlugin: source === 'plugin'
-          });
-        }
+      const entries = extractHooksEntries(content, filePath);
+      for (const h of entries) {
+        const hookName = h.name;
+        const isHookActive = h.enabled !== false;
+        allHooks.push({
+          id: `${source}-${hookName}`,
+          name: hookName,
+          displayName: hookName,
+          description: h.description || '',
+          command: h.command || '',
+          events: h.events || [],
+          enabled: isHookActive,
+          isHookActive: isHookActive,
+          isEnabled: isPluginEnabled && isHookActive,
+          physicalPath: filePath,
+          source: source,
+          sourceLabel: sourceLabel,
+          pluginId: pluginId,
+          isProtected: isProtected,
+          isBuiltin: isBuiltin,
+          isWorkspace: source === 'workspace',
+          isPlugin: source === 'plugin'
+        });
       }
     } catch (e) {
       logDebug(`Error parsing hooks file ${filePath}: ${e.message}`);
@@ -1486,8 +1456,8 @@ function scanAllHooks(workspaceRoots, plugins) {
 
   const homeDir = os.homedir();
   parseHooksFile(path.join(homeDir, '.gemini', 'config', 'hooks.json'), 'global', 'Global', true, null, false, false);
-  parseHooksFile(path.join(getBuiltinPath(), 'hooks.json'), 'builtin', 'Built-in', true, null, true, true);
-  if (isIdeRuntime()) {
+  parseHooksFile(path.join(getBuiltinPath(targetOverride), 'hooks.json'), 'builtin', 'Built-in', true, null, true, true);
+  if (isIdeRuntime(targetOverride)) {
     parseHooksFile(path.join(getAntigravityIdePath(), 'hooks.json'), 'builtin', 'IDE Config', true, null, true, true);
   }
 
@@ -1672,34 +1642,7 @@ function getConnectedFolders(workspaceRoots = []) {
   return list;
 }
 
-let _cachedLiveContext = null;
-let _cachedCliPlugins = null;
-
-function queryAgyCliPlugins(forceRefresh = false) {
-  const now = Date.now();
-  if (!forceRefresh && _cachedCliPlugins && (now - _cachedCliPlugins.timestamp < 5000)) {
-    return _cachedCliPlugins.data;
-  }
-  const homeBin = path.join(os.homedir(), '.gemini', 'bin', process.platform === 'win32' ? 'agy.exe' : 'agy');
-  const candidates = fs.existsSync(homeBin) ? [homeBin, 'agy'] : ['agy'];
-
-  for (const bin of candidates) {
-    try {
-      const stdout = execFileSync(bin, ['plugin', 'list', '--json'], {
-        encoding: 'utf8',
-        timeout: 1800,
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'ignore']
-      });
-      const parsed = JSON.parse(stdout);
-      if (Array.isArray(parsed)) {
-        _cachedCliPlugins = { timestamp: now, data: parsed };
-        return parsed;
-      }
-    } catch (_) {}
-  }
-  return null;
-}
+let _cachedTranscriptProbe = null;
 
 function collectConfigHealthWarnings(workspaceRoots = []) {
   const warnings = [];
@@ -1755,85 +1698,98 @@ function scanIdeLiveContext(forceRefresh = false, workspaceRoots = [], precomput
     const ideMode = isIdeRuntime(targetOverride);
     const targetKey = ideMode ? 'ide' : 'desktop';
     const now = Date.now();
-    if (!forceRefresh && _cachedLiveContext && _cachedLiveContext.targetKey === targetKey && (now - (_cachedLiveContext.timestamp || 0) < 2000)) {
-      return _cachedLiveContext.result;
-    }
 
     let conversationId = null;
     let updatedAt = 0;
     let activeModel = null;
     let lastInputTokens = null;
 
-    // 1A. Check brain/<uuid>/.system_generated/logs/transcript.jsonl for the active host
-    const brainDir = ideMode
-      ? path.join(os.homedir(), '.gemini', 'antigravity-ide', 'brain')
-      : path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
+    if (!forceRefresh && _cachedTranscriptProbe && _cachedTranscriptProbe.targetKey === targetKey && (now - (_cachedTranscriptProbe.timestamp || 0) < 2000)) {
+      conversationId = _cachedTranscriptProbe.conversationId;
+      updatedAt = _cachedTranscriptProbe.updatedAt;
+      activeModel = _cachedTranscriptProbe.activeModel;
+      lastInputTokens = _cachedTranscriptProbe.lastInputTokens;
+    } else {
+      // 1A. Check brain/<uuid>/.system_generated/logs/transcript.jsonl for the active host
+      const brainDir = ideMode
+        ? path.join(os.homedir(), '.gemini', 'antigravity-ide', 'brain')
+        : path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
 
-    if (fs.existsSync(brainDir)) {
-      try {
-        const entries = fs.readdirSync(brainDir, { withFileTypes: true });
-        let latestTranscript = null;
-        for (const ent of entries) {
-          if (!ent.isDirectory() || ent.name === 'tempmediaStorage') continue;
-          const tPath = path.join(brainDir, ent.name, '.system_generated', 'logs', 'transcript.jsonl');
-          if (fs.existsSync(tPath)) {
-            try {
-              const st = fs.statSync(tPath);
-              if (st.mtimeMs > updatedAt) {
-                updatedAt = st.mtimeMs;
-                conversationId = ent.name;
-                latestTranscript = { path: tPath, size: st.size };
-              }
-            } catch (_) {}
-          }
-        }
-
-        if (latestTranscript && latestTranscript.size > 0) {
-          const readLen = Math.min(latestTranscript.size, 65536);
-          let fd = null;
-          try {
-            fd = fs.openSync(latestTranscript.path, 'r');
-            const buf = Buffer.alloc(readLen);
-            fs.readSync(fd, buf, 0, readLen, Math.max(0, latestTranscript.size - readLen));
-            const lines = buf.toString('utf8').split('\n').filter(Boolean);
-            for (let i = lines.length - 1; i >= 0; i--) {
+      if (fs.existsSync(brainDir)) {
+        try {
+          const entries = fs.readdirSync(brainDir, { withFileTypes: true });
+          let latestTranscript = null;
+          for (const ent of entries) {
+            if (!ent.isDirectory() || ent.name === 'tempmediaStorage') continue;
+            const tPath = path.join(brainDir, ent.name, '.system_generated', 'logs', 'transcript.jsonl');
+            if (fs.existsSync(tPath)) {
               try {
-                const obj = JSON.parse(lines[i]);
-                if (obj && obj.model && !activeModel) activeModel = obj.model;
-                if (obj && typeof obj.input_tokens === 'number' && lastInputTokens === null) {
-                  lastInputTokens = obj.input_tokens + (typeof obj.cache_read_tokens === 'number' ? obj.cache_read_tokens : 0);
+                const st = fs.statSync(tPath);
+                if (st.mtimeMs > updatedAt) {
+                  updatedAt = st.mtimeMs;
+                  conversationId = ent.name;
+                  latestTranscript = { path: tPath, size: st.size };
                 }
-                if (activeModel && lastInputTokens !== null) break;
               } catch (_) {}
             }
-          } finally {
-            if (fd !== null) {
-              try { fs.closeSync(fd); } catch (_) {}
-            }
           }
-        }
-      } catch (_) {}
-    }
 
-    // 1B. In IDE mode, also inspect ~/.gemini/antigravity-ide/conversations/*.db if newer
-    if (ideMode) {
-      const ideConvDir = path.join(os.homedir(), '.gemini', 'antigravity-ide', 'conversations');
-      if (fs.existsSync(ideConvDir)) {
-        try {
-          const files = fs.readdirSync(ideConvDir);
-          for (const file of files) {
-            if (!file.endsWith('.db') && !file.endsWith('.done')) continue;
-            const fullP = path.join(ideConvDir, file);
+          if (latestTranscript && latestTranscript.size > 0) {
+            const readLen = Math.min(latestTranscript.size, 65536);
+            let fd = null;
             try {
-              const st = fs.statSync(fullP);
-              if (st.mtimeMs > updatedAt) {
-                updatedAt = st.mtimeMs;
-                conversationId = file.replace(/^\./, '').replace(/\.(db|done)$/, '');
+              fd = fs.openSync(latestTranscript.path, 'r');
+              const buf = Buffer.alloc(readLen);
+              fs.readSync(fd, buf, 0, readLen, Math.max(0, latestTranscript.size - readLen));
+              const lines = buf.toString('utf8').split('\n').filter(Boolean);
+              for (let i = lines.length - 1; i >= 0; i--) {
+                try {
+                  const obj = JSON.parse(lines[i]);
+                  if (obj && obj.model && !activeModel) activeModel = obj.model;
+                  if (obj && typeof obj.input_tokens === 'number' && lastInputTokens === null) {
+                    lastInputTokens = obj.input_tokens + (typeof obj.cache_read_tokens === 'number' ? obj.cache_read_tokens : 0);
+                  }
+                  if (activeModel && lastInputTokens !== null) break;
+                } catch (_) {}
               }
-            } catch (_) {}
+            } finally {
+              if (fd !== null) {
+                try { fs.closeSync(fd); } catch (_) {}
+              }
+            }
           }
         } catch (_) {}
       }
+
+      // 1B. In IDE mode, also inspect ~/.gemini/antigravity-ide/conversations/*.db if newer
+      if (ideMode) {
+        const ideConvDir = path.join(os.homedir(), '.gemini', 'antigravity-ide', 'conversations');
+        if (fs.existsSync(ideConvDir)) {
+          try {
+            const files = fs.readdirSync(ideConvDir);
+            for (const file of files) {
+              if (!file.endsWith('.db') && !file.endsWith('.done')) continue;
+              const fullP = path.join(ideConvDir, file);
+              try {
+                const st = fs.statSync(fullP);
+                if (st.mtimeMs > updatedAt) {
+                  updatedAt = st.mtimeMs;
+                  conversationId = file.replace(/^\./, '').replace(/\.(db|done)$/, '');
+                }
+              } catch (_) {}
+            }
+          } catch (_) {}
+        }
+      }
+
+      _cachedTranscriptProbe = {
+        targetKey,
+        timestamp: now,
+        conversationId,
+        updatedAt,
+        activeModel,
+        lastInputTokens
+      };
     }
 
     // 2. Gather deterministic active context for the target host
@@ -1862,20 +1818,17 @@ function scanIdeLiveContext(forceRefresh = false, workspaceRoots = [], precomput
       const pSkills = [];
       for (const p of plugins) {
         for (const s of p.skills || []) {
-          pSkills.push({ ...s, isPlugin: true, isEnabled: p.isEnabled });
+          pSkills.push({ ...s, isPlugin: true, pluginId: p.id, isEnabled: p.isEnabled });
         }
       }
       skills = [...gSkills, ...lSkills, ...bSkills, ...pSkills];
-      rules = scanAllRules(workspaceRoots, plugins);
-      mcpServers = scanAllMcpServers(workspaceRoots, plugins);
+      rules = scanAllRules(workspaceRoots, plugins, targetKey);
+      mcpServers = scanAllMcpServers(workspaceRoots, plugins, targetKey);
     }
 
     // Enrich with cached ground-truth verification from `agy` CLI (`plugin list --json` & `plugin validate --json`)
     const oracleResult = engineOracle.applyEngineOracleToData({ plugins, skills, rules, mcpServers }, targetKey);
 
-    const cliPlugins = (!ideMode && forceRefresh)
-      ? queryAgyCliPlugins(true)
-      : (!ideMode && _cachedCliPlugins ? _cachedCliPlugins.data : null);
     const enabledPlugins = (plugins || []).filter(p => p.isEnabled);
     const activePlugins = enabledPlugins.map(p => p.rawId || p.id || p.name);
 
@@ -1932,7 +1885,7 @@ function scanIdeLiveContext(forceRefresh = false, workspaceRoots = [], precomput
       updatedAt: updatedAt || now,
       activeModel,
       lastInputTokens,
-      cliVerified: Boolean(oracleResult.cliAvailable || Array.isArray(cliPlugins)),
+      cliVerified: Boolean(oracleResult.cliAvailable),
       activePlugins,
       skillsCount: promptSkills.length,
       manualOnlySkillsCount: manualOnlySkills.length,
@@ -1952,12 +1905,6 @@ function scanIdeLiveContext(forceRefresh = false, workspaceRoots = [], precomput
       configWarnings
     };
 
-    _cachedLiveContext = {
-      targetKey,
-      timestamp: now,
-      result
-    };
-
     return result;
   } catch (err) {
     logDebug(`scanIdeLiveContext error: ${err.message}`);
@@ -1966,7 +1913,6 @@ function scanIdeLiveContext(forceRefresh = false, workspaceRoots = [], precomput
 }
 
 module.exports = {
-  scanConflicts,
   scanPlugins,
   scanLocalPlugins,
   scanBuiltinPlugins,

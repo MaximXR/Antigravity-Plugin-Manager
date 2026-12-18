@@ -21,18 +21,15 @@ import {
   sourceRows,
   triMap,
   writeModeMap,
-  writeSetMcpConfigMode,
   writeTri,
 } from './catalog.js';
 import { SharedMcpPool } from './mcp-pool.js';
 import { AgentMcpRouter, MCP_CATALOG_SOURCE_KIND, inspectChatBadge, inspectChatTools } from './mcp-router.js';
 import {
   buildSnapshot,
-  handleSkillMarksMutation,
   handleSourcesMutation,
   readRequestBody,
   registerProjectSetsRoutes,
-  runFolderPicker,
 } from './routes.js';
 import { readSkillRoot, toSkillRegistration } from './skills.js';
 import {
@@ -116,6 +113,7 @@ export class ProjectSets {
     this.ruleCache = new Map();
     this.canonicalCache = new Map();
 
+    this.disposed = false;
     ctx.effect(() => () => this.disposeAll(), 'project-sets: cleanup');
 
     ctx.on('agent/created', payload => this.onAgentCreated(payload));
@@ -628,6 +626,7 @@ export class ProjectSets {
   }
 
   onAgentCreated(payload) {
+    if (this.disposed) return undefined;
     const agent = payload?.agent;
     if (agent === undefined) return undefined;
     return this.queueSync(agent.session.id, () => this.syncAgent(agent).catch(error => {
@@ -648,6 +647,7 @@ export class ProjectSets {
   }
 
   async syncAgent(agent, options = {}, shared) {
+    if (this.disposed) return undefined;
     const sessionId = agent.session.id;
     const project = this.resolveProject(this.agentDirectory(agent));
     let state = this.agents.get(sessionId);
@@ -736,6 +736,7 @@ export class ProjectSets {
     }
 
     await this.syncUnifiedSkills(agent, state, enabled, manifest, inventory);
+    state.router?.completeHydratedBaseline?.();
     state.router?.refreshBindings();
     return state;
   }
@@ -779,34 +780,53 @@ export class ProjectSets {
       if (state.compactedDuringPreStep) {
         state.compactedDuringPreStep = false;
         await manager.queueSync(state.sessionId, () => manager.syncAgent(agent, { force: true }));
+        await manager.ensureAgentActiveMounts(agent, state);
         state.router?.captureBaselineAndLock();
 
         const signal = agent?.phase?.abort?.signal;
+        const canCaptureToolStep = typeof preResult?.toolStep?.constructor?.capture === 'function'
+          && agent?.loopCtx?.tools !== undefined;
+        const canResolveToolSet = typeof agent?.loopCtx?.tools?.resolve === 'function';
         if (
           !signal?.aborted
           && preResult?.kind === 'enter'
           && preResult.selection !== undefined
-          && typeof agent?.loopCtx?.tools?.resolve === 'function'
+          && (canCaptureToolStep || canResolveToolSet)
           && typeof agent?.loopCtx?.systemPrompt?.assemble === 'function'
         ) {
           let freshToolSet;
           try {
-            freshToolSet = await agent.loopCtx.tools.resolve({
-              agent,
-              modelSelection: preResult.selection,
-              signal,
-            });
-            const freshAssembly = await agent.loopCtx.systemPrompt.assemble({
-              agent,
-              scope: agent,
-              ...(signal !== undefined ? { signal } : {}),
-              modelSelection: preResult.selection,
-              toolSet: freshToolSet,
-            });
-            try { preResult.toolSet?.dispose?.(); } catch {}
-            preResult.toolSet = freshToolSet;
-            preResult.assembly = freshAssembly;
-            freshToolSet = undefined;
+            if (canCaptureToolStep) {
+              const freshToolStep = preResult.toolStep.constructor.capture(agent.loopCtx.tools, agent);
+              const freshAssembly = await agent.loopCtx.systemPrompt.assemble({
+                agent,
+                ...(agent.session !== undefined ? { session: agent.session } : {}),
+                scope: agent,
+                ...(signal !== undefined ? { signal } : {}),
+                modelSelection: preResult.selection,
+                toolStep: freshToolStep,
+              });
+              preResult.toolStep = freshToolStep;
+              preResult.assembly = freshAssembly;
+            } else {
+              freshToolSet = await agent.loopCtx.tools.resolve({
+                agent,
+                modelSelection: preResult.selection,
+                signal,
+              });
+              const freshAssembly = await agent.loopCtx.systemPrompt.assemble({
+                agent,
+                ...(agent.session !== undefined ? { session: agent.session } : {}),
+                scope: agent,
+                ...(signal !== undefined ? { signal } : {}),
+                modelSelection: preResult.selection,
+                toolSet: freshToolSet,
+              });
+              try { preResult.toolSet?.dispose?.(); } catch {}
+              preResult.toolSet = freshToolSet;
+              preResult.assembly = freshAssembly;
+              freshToolSet = undefined;
+            }
           } catch (err) {
             if (freshToolSet !== undefined) {
               try { freshToolSet.dispose?.(); } catch {}
@@ -852,6 +872,7 @@ export class ProjectSets {
   }
 
   async ensureAgentActiveMounts(agent, state) {
+    if (this.disposed) return;
     let needsWork = false;
     for (const mounted of state.sets.values()) {
       for (const record of mounted.mcp) {
@@ -921,7 +942,8 @@ export class ProjectSets {
     mounted.hotRules = [];
     if (entry.rules.length === 0) return;
     const sections = [];
-    const routerLocked = Boolean(state?.router?.locked);
+    const routerLocked = Boolean(state?.router?.locked && !state?.router?.hydratedNeedsBaseline);
+    const seedingHydratedBaseline = Boolean(state?.router?.locked && state?.router?.hydratedNeedsBaseline);
     for (const file of entry.rules) {
       const rulePath = join(entry.path, 'rules', file);
       const cacheKey = fileCacheKey(rulePath);
@@ -955,12 +977,16 @@ export class ProjectSets {
             mounted.hotRules.push({ file, text });
           }
         } else {
-          sections.push({
+          const secObj = {
             name: secName,
             order: this.settings.rulesSectionOrder,
             text,
             interpolate: false,
-          });
+          };
+          sections.push(secObj);
+          if (seedingHydratedBaseline) {
+            state.router.lockedRuleSections.set(secName, { name: secName, order: secObj.order, text });
+          }
         }
         mounted.rules.push(file);
       } catch (error) {
@@ -1253,14 +1279,17 @@ export class ProjectSets {
   }
 
   async disposeAll() {
+    this.disposed = true;
     const ids = [...this.agents.keys()];
     await Promise.allSettled(ids.map(sessionId => this.releaseAgent(sessionId)));
     this.chains.clear();
-    await this.mcpPool.disposeAll();
+    await this.mcpPool.disposeAll({ permanent: true });
   }
 
   rescan(options = {}) {
+    if (this.disposed) return Promise.resolve(undefined);
     const run = async () => {
+      if (this.disposed) return undefined;
       this.canonicalCache.clear();
       const visitedSkillKeys = new Set();
       const sourcesData = this.readSources();
@@ -1281,6 +1310,7 @@ export class ProjectSets {
       }
 
       const shared = this.prepareManifestContext(sourcesData, undefined, skillsList);
+      if (this.disposed) return shared;
       this.stampDiscovered(shared);
       const agents = liveAgents(this.ctx);
       const live = new Set(agents.map(agent => agent.session.id));
@@ -1288,6 +1318,7 @@ export class ProjectSets {
         if (!live.has(id)) await this.releaseAgent(id);
       }
       for (const agent of agents) {
+        if (this.disposed) break;
         try {
           await this.queueSync(agent.session.id, () => this.syncAgent(agent, options, shared));
         } catch (error) {
@@ -1318,16 +1349,6 @@ export class ProjectSets {
     this.send(response, 200, { ok: true, ...this.snapshot() });
   }
 
-  async handleRescan(request, response) {
-    try {
-      const body = await readRequestBody(request);
-      const shared = await this.rescan({ force: body?.force === true });
-      this.send(response, 200, { ok: true, ...this.snapshot(shared) });
-    } catch (error) {
-      this.send(response, error?.statusCode ?? 500, { ok: false, error: messageOf(error) });
-    }
-  }
-
   async handleMcpRestart(request, response) {
     try {
       const body = await readRequestBody(request);
@@ -1339,97 +1360,8 @@ export class ProjectSets {
     }
   }
 
-  async handleSetEnabled(request, response) {
-    try {
-      const body = await readRequestBody(request);
-      const scope = body?.scope === 'global' ? 'global' : 'project';
-      const project = typeof body.project === 'string' ? body.project.trim() : '';
-      const kind = body?.kind === 'skill' ? 'skill' : 'set';
-      const raw = kind === 'skill'
-        ? (typeof body.skill === 'string' ? body.skill.trim() : '')
-        : (typeof body.setId === 'string' ? body.setId.trim() : '');
-      if (!raw || (scope === 'project' && !project)) {
-        this.send(response, 400, { ok: false, error: 'setId (or skill) is required, and project for the project scope' });
-        return;
-      }
-      let id = raw;
-      if (kind === 'set') {
-        const known = this.setById(raw);
-        if (known === undefined) {
-          this.send(response, 404, { ok: false, error: `unknown set: ${raw}` });
-          return;
-        }
-        id = known.id;
-      } else {
-        const known = this.skillInventory().find(row => row.name.toLowerCase() === raw.toLowerCase());
-        if (known === undefined) {
-          this.send(response, 404, { ok: false, error: `unknown skill: ${raw}` });
-          return;
-        }
-        id = known.name;
-      }
-      const value = body?.enabled === null || body?.enabled === undefined ? null : body.enabled === true;
-      if (scope === 'global') this.writeGlobal(kind, id, value);
-      else this.writeManifest(canonical(project), kind, id, value);
-      const shared = await this.rescan();
-      this.send(response, 200, { ok: true, ...this.snapshot(shared) });
-    } catch (error) {
-      this.send(response, error?.statusCode ?? 500, { ok: false, error: messageOf(error) });
-    }
-  }
-
-  async handleSkillMarks(request, response) {
-    return handleSkillMarksMutation(this, request, response);
-  }
-
   async handleSources(request, response) {
     return handleSourcesMutation(this, request, response);
-  }
-
-  async handleMcpMode(request, response) {
-    try {
-      const body = await readRequestBody(request);
-      const scope = body?.scope === 'default'
-        ? 'default'
-        : (body?.scope === 'global' ? 'global' : 'project');
-
-      if (scope === 'default') {
-        this.writeDefaultMcpMode(body?.mode);
-        const shared = await this.rescan();
-        this.send(response, 200, { ok: true, ...this.snapshot(shared) });
-        return;
-      }
-
-      const rawSetId = typeof body?.setId === 'string' ? body.setId.trim() : '';
-      const project = typeof body?.project === 'string' ? body.project.trim() : '';
-      if (!rawSetId || (scope === 'project' && !project && body?.writeFile !== true)) {
-        this.send(response, 400, { ok: false, error: 'setId is required (and project for project scope)' });
-        return;
-      }
-      const known = this.setById(rawSetId);
-      if (known === undefined) {
-        this.send(response, 404, { ok: false, error: `unknown set: ${rawSetId}` });
-        return;
-      }
-
-      let fileResult;
-      if (body?.writeFile === true) {
-        fileResult = writeSetMcpConfigMode(known.path, known.mcpConfigFile, body?.mode);
-      } else if (scope === 'global') {
-        this.writeMcpMode('global', null, known.id, body?.mode);
-      } else {
-        this.writeMcpMode('project', canonical(project), known.id, body?.mode);
-      }
-
-      const shared = await this.rescan();
-      this.send(response, 200, {
-        ok: true,
-        ...(fileResult === undefined ? {} : { fileResult }),
-        ...this.snapshot(shared),
-      });
-    } catch (error) {
-      this.send(response, error?.statusCode ?? 500, { ok: false, error: messageOf(error) });
-    }
   }
 
   async handleRebuildCache(request, response) {
@@ -1525,6 +1457,15 @@ export class ProjectSets {
         return;
       }
 
+      const activation = body?.activation === 'global' || body?.activation === 'project' || body?.activation === 'none'
+        ? body.activation
+        : (typeof body?.project === 'string' && body.project.trim() ? 'project' : 'global');
+      const projectPath = typeof body?.project === 'string' ? body.project.trim() : '';
+      if (activation === 'project' && !projectPath) {
+        this.send(response, 400, { ok: false, error: 'Не выбран проект для включения набора на уровне проекта' });
+        return;
+      }
+
       const created = createMcpSetFiles({
         storeDir: matchedStore,
         setId: body?.setId,
@@ -1540,18 +1481,9 @@ export class ProjectSets {
         mode: body?.mode,
       });
 
-      const activation = body?.activation === 'global' || body?.activation === 'project' || body?.activation === 'none'
-        ? body.activation
-        : (typeof body?.project === 'string' && body.project.trim() ? 'project' : 'global');
-      const projectPath = typeof body?.project === 'string' ? body.project.trim() : '';
-
       if (activation === 'global') {
         this.writeGlobal('set', created.setId, true);
       } else if (activation === 'project') {
-        if (!projectPath) {
-          this.send(response, 400, { ok: false, error: 'Не выбран проект для включения набора на уровне проекта' });
-          return;
-        }
         this.writeGlobal('set', created.setId, false);
         this.writeManifest(canonical(projectPath), 'set', created.setId, true);
       } else {
@@ -1563,11 +1495,6 @@ export class ProjectSets {
     } catch (error) {
       this.send(response, error?.statusCode ?? 500, { ok: false, error: messageOf(error) });
     }
-  }
-
-  async handlePick(response) {
-    const { status, payload } = await runFolderPicker(this.settings.allowFolderPicker);
-    this.send(response, status, payload);
   }
 
   send(response, status, payload) {

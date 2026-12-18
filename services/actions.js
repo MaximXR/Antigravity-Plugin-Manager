@@ -11,10 +11,6 @@ const { getTranslation } = require('../locales/translations');
 const {
   logDebug,
   safeMoveDir,
-  createLink,
-  syncBackDir,
-  twoWayMergeDirs,
-  escapeJsString,
   getAntigravityConfig,
   saveAntigravityConfig,
   setAntigravityPluginEnabled,
@@ -36,7 +32,9 @@ const {
   cleanupDefaultPluginsFolderInGlobalConfig,
   getBuiltinPath,
   getBuiltinPaths,
+  getAntigravityIdePath,
   isIdeRuntime,
+  isDshRuntime,
   isSubpathOf,
   isSameOrSubpathOf,
   getConfigResolutionBaseDir,
@@ -87,7 +85,7 @@ async function togglePluginGlobal(pluginId, enable, lang, physicalPath = null) {
     return;
   }
 
-  if (pluginId && (pluginId.startsWith('builtin-') || pluginId.includes('builtin')) || isProtectedResource(targetDir)) {
+  if ((pluginId && String(pluginId).toLowerCase().startsWith('builtin-')) || isProtectedResource(targetDir)) {
     throw new Error(getTranslation('cannotModifyBuiltin', lang));
   }
 
@@ -222,21 +220,27 @@ async function togglePluginProject(wsRootOrRoots, pluginPhysicalPath, pluginId, 
   }
 }
 
-// Helper to check if a path or resource is protected (case-insensitive for Windows)
+// Helper to check if a path or resource is protected (strict directory boundary & exact system global rule paths)
 function isProtectedResource(physicalPath) {
   if (!physicalPath) return false;
-  const lowerPath = path.normalize(physicalPath).toLowerCase();
-  const baseName = path.basename(lowerPath);
-  if (
-    baseName === 'gemini.md' ||
-    baseName === 'agents.md' ||
-    lowerPath.endsWith('gemini.md') ||
-    lowerPath.endsWith('agents.md')
-  ) {
+  const normTarget = path.normalize(path.resolve(physicalPath)).toLowerCase();
+  const homeDir = os.homedir();
+  const dshHome = process.env.DSH_HOME || path.join(homeDir, '.dsh');
+  const protectedGlobalRules = [
+    path.join(homeDir, '.gemini', 'GEMINI.md'),
+    path.join(homeDir, '.gemini', 'AGENTS.md'),
+    path.join(homeDir, '.gemini', 'config', 'GEMINI.md'),
+    path.join(homeDir, '.gemini', 'config', 'AGENTS.md'),
+    path.join(dshHome, 'AGENTS.md')
+  ];
+  if (protectedGlobalRules.some((p) => path.normalize(p).toLowerCase() === normTarget)) {
     return true;
   }
-  const builtinDirs = getBuiltinPaths();
-  if (lowerPath.includes('builtin') || builtinDirs.some(bp => isSameOrSubpathOf(physicalPath, bp))) {
+  const builtinDirs = [...getBuiltinPaths()];
+  if (typeof getAntigravityIdePath === 'function') {
+    builtinDirs.push(path.join(getAntigravityIdePath(), 'rules'));
+  }
+  if (builtinDirs.some((bp) => bp && isSameOrSubpathOf(physicalPath, bp))) {
     return true;
   }
   return false;
@@ -245,14 +249,9 @@ function isProtectedResource(physicalPath) {
 // Toggle skill globally via ~/.gemini/config/skills.json exclude list
 async function toggleSkillGlobal(skillName, enable, lang, altName = null, physicalPath = null) {
   const lowerName = (skillName || '').toLowerCase();
-  const lowerPath = (physicalPath || '').toLowerCase();
-  const builtinDirs = getBuiltinPaths();
 
   if (
     lowerName.startsWith('builtin-') ||
-    lowerName.includes('builtin') ||
-    lowerPath.includes('builtin') ||
-    (physicalPath && builtinDirs.some(bp => isSameOrSubpathOf(physicalPath, bp))) ||
     isProtectedResource(physicalPath)
   ) {
     throw new Error(getTranslation('cannotModifyBuiltin', lang));
@@ -274,6 +273,10 @@ async function toggleSkillProject(wsRootOrRoots, skillPhysicalPath, skillName, a
   if (!wsRootOrRoots || (Array.isArray(wsRootOrRoots) && wsRootOrRoots.length === 0)) {
     throw new Error(lang === 'ru' ? 'Нет открытой рабочей области.' : 'No open workspace folder.');
   }
+  const lowerName = String(skillName || '').toLowerCase();
+  if (lowerName.startsWith('builtin-') || isProtectedResource(skillPhysicalPath)) {
+    throw new Error(getTranslation('cannotModifyBuiltin', lang));
+  }
   const roots = Array.isArray(wsRootOrRoots) ? wsRootOrRoots : [wsRootOrRoots];
   for (const wsRoot of roots) {
     if (!wsRoot) continue;
@@ -283,15 +286,15 @@ async function toggleSkillProject(wsRootOrRoots, skillPhysicalPath, skillName, a
 
     if (action === 'enable' || action === 'include' || action === true) {
       addEntryToJsonConfig(configPath, skillPhysicalPath, {}, wsRoot);
-      removeExcludeFromJsonConfig(configPath, nameToUse);
-      removeExcludeFromJsonConfig(configPath, dirName);
+      removeExcludeFromJsonConfig(configPath, nameToUse, skillPhysicalPath);
+      removeExcludeFromJsonConfig(configPath, dirName, skillPhysicalPath);
     } else if (action === 'disable' || action === 'exclude' || action === false) {
       removeEntryFromJsonConfig(configPath, skillPhysicalPath);
-      addExcludeToJsonConfig(configPath, nameToUse);
+      addExcludeToJsonConfig(configPath, dirName, skillPhysicalPath);
     } else if (action === 'reset' || action === 'default') {
       removeEntryFromJsonConfig(configPath, skillPhysicalPath);
-      removeExcludeFromJsonConfig(configPath, nameToUse);
-      removeExcludeFromJsonConfig(configPath, dirName);
+      removeExcludeFromJsonConfig(configPath, nameToUse, skillPhysicalPath);
+      removeExcludeFromJsonConfig(configPath, dirName, skillPhysicalPath);
     }
   }
 }
@@ -337,7 +340,7 @@ async function disconnectFolder(sourceFile, configuredPath, lang) {
     throw new Error(lang === 'ru' ? 'Конфигурационный файл не найден.' : 'Config file not found.');
   }
   removeEntryFromJsonConfig(sourceFile, configuredPath);
-  if (sourceFile === getGlobalPluginsJsonPath()) {
+  if (path.resolve(sourceFile).toLowerCase() === path.resolve(getGlobalPluginsJsonPath()).toLowerCase()) {
     cleanupDefaultPluginsFolderInGlobalConfig();
   }
 }
@@ -348,7 +351,7 @@ async function toggleItem(activePath, storagePath, itemId, enable, lang, categor
     await togglePluginGlobal(itemId, enable, lang, physicalPath);
     return;
   }
-  if (itemId && (itemId.startsWith('builtin-') || itemId.includes('builtin'))) {
+  if ((itemId && String(itemId).toLowerCase().startsWith('builtin-')) || isProtectedResource(physicalPath)) {
     throw new Error(getTranslation('cannotModifyBuiltin', lang));
   }
   if (category === 'skill') {
@@ -356,141 +359,249 @@ async function toggleItem(activePath, storagePath, itemId, enable, lang, categor
   }
 }
 
+function matchesArrayHookEntry(h, idx, hookName) {
+  if (!h || typeof h !== 'object') return false;
+  const effectiveName = h.name || h.id || `Hook ${idx + 1}`;
+  return h.name === hookName || h.id === hookName || effectiveName === hookName;
+}
+
 // Toggle hook enabled flag directly in hooks.json
 async function toggleHook(physicalPath, hookName, enabled, lang) {
-  if (physicalPath.includes('builtin')) {
+  if (isProtectedResource(physicalPath)) {
     throw new Error(getTranslation('cannotModifyBuiltin', lang));
   }
   if (!fs.existsSync(physicalPath)) {
     throw new Error(`File not found: ${physicalPath}`);
   }
   const content = JSON.parse(fs.readFileSync(physicalPath, 'utf8'));
-  if (content && content[hookName]) {
-    content[hookName].enabled = enabled;
-  } else if (content && content.hooks && Array.isArray(content.hooks)) {
-    const item = content.hooks.find(h => (h.name === hookName || h.id === hookName));
+  if (Array.isArray(content)) {
+    const item = content.find((h, idx) => matchesArrayHookEntry(h, idx, hookName));
     if (item) item.enabled = enabled;
+  } else if (content && Array.isArray(content.hooks)) {
+    const item = content.hooks.find((h, idx) => matchesArrayHookEntry(h, idx, hookName));
+    if (item) item.enabled = enabled;
+  } else if (content && content[hookName]) {
+    content[hookName].enabled = enabled;
   }
-  fs.writeFileSync(physicalPath, JSON.stringify(content, null, 2), 'utf8');
+  sharedArtifactCore.writeJsonAtomicSync(physicalPath, content);
 }
 
 // Delete hook from hooks.json
 async function deleteHook(physicalPath, hookName, lang) {
-  if (physicalPath.includes('builtin')) {
+  if (isProtectedResource(physicalPath)) {
     throw new Error(getTranslation('cannotModifyBuiltin', lang));
   }
   if (!fs.existsSync(physicalPath)) {
     throw new Error(`File not found: ${physicalPath}`);
   }
-  const content = JSON.parse(fs.readFileSync(physicalPath, 'utf8'));
-  if (content && content[hookName]) {
+  let content = JSON.parse(fs.readFileSync(physicalPath, 'utf8'));
+  if (Array.isArray(content)) {
+    content = content.filter((h, idx) => !matchesArrayHookEntry(h, idx, hookName));
+  } else if (content && Array.isArray(content.hooks)) {
+    content.hooks = content.hooks.filter((h, idx) => !matchesArrayHookEntry(h, idx, hookName));
+  } else if (content && content[hookName]) {
     delete content[hookName];
-  } else if (content && content.hooks && Array.isArray(content.hooks)) {
-    content.hooks = content.hooks.filter(h => !(h.name === hookName || h.id === hookName));
   }
-  fs.writeFileSync(physicalPath, JSON.stringify(content, null, 2), 'utf8');
+  sharedArtifactCore.writeJsonAtomicSync(physicalPath, content);
 }
 
 // Toggle MCP server enabled/disabled
 async function toggleMcpServer(physicalPath, serverName, enabled, lang) {
-  if (physicalPath.includes('builtin')) {
+  if (isProtectedResource(physicalPath)) {
     throw new Error(getTranslation('cannotModifyBuiltin', lang));
   }
   if (!fs.existsSync(physicalPath)) {
     throw new Error(`File not found: ${physicalPath}`);
   }
   const content = JSON.parse(fs.readFileSync(physicalPath, 'utf8'));
-  if (content && content.mcpServers && content.mcpServers[serverName]) {
+  const serversMap = content && (content.mcpServers || content.servers);
+  if (serversMap && serversMap[serverName]) {
     if (enabled) {
-      delete content.mcpServers[serverName].disabled;
+      delete serversMap[serverName].disabled;
+      if (serversMap[serverName].enabled === false) {
+        delete serversMap[serverName].enabled;
+      }
     } else {
-      content.mcpServers[serverName].disabled = true;
+      serversMap[serverName].disabled = true;
     }
-    fs.writeFileSync(physicalPath, JSON.stringify(content, null, 2), 'utf8');
+    sharedArtifactCore.writeJsonAtomicSync(physicalPath, content);
   }
 }
 
 // Delete MCP server from mcp_config.json
 async function deleteMcpServer(physicalPath, serverName, lang) {
-  if (physicalPath.includes('builtin')) {
+  if (isProtectedResource(physicalPath)) {
     throw new Error(getTranslation('cannotModifyBuiltin', lang));
   }
   if (!fs.existsSync(physicalPath)) {
     throw new Error(`File not found: ${physicalPath}`);
   }
   const content = JSON.parse(fs.readFileSync(physicalPath, 'utf8'));
-  if (content && content.mcpServers && content.mcpServers[serverName]) {
-    delete content.mcpServers[serverName];
-    fs.writeFileSync(physicalPath, JSON.stringify(content, null, 2), 'utf8');
+  const serversMap = content && (content.mcpServers || content.servers);
+  if (serversMap && serversMap[serverName]) {
+    delete serversMap[serverName];
+    sharedArtifactCore.writeJsonAtomicSync(physicalPath, content);
   }
 }
 
 // Move MCP server between mcp_config.json files
-async function moveMcpServer(serverName, sourcePath, targetPath, lang) {
-  if (sourcePath.includes('builtin')) {
+async function moveMcpServer(serverName, sourcePath, targetPath, lang, options = {}) {
+  if (isProtectedResource(sourcePath) || isProtectedResource(targetPath)) {
     throw new Error(getTranslation('cannotModifyBuiltin', lang));
   }
   if (!fs.existsSync(sourcePath)) {
     throw new Error(`Source file not found: ${sourcePath}`);
   }
+  if (path.resolve(sourcePath).toLowerCase() === path.resolve(targetPath).toLowerCase()) {
+    const msg = getTranslation('alreadyInFolder', lang).replace('{itemId}', serverName);
+    if (options && options.returnStatus) {
+      return { success: false, alreadyInFolder: true, message: msg };
+    }
+    throw new Error(msg);
+  }
   const srcContent = JSON.parse(fs.readFileSync(sourcePath, 'utf8'));
-  if (!srcContent.mcpServers || !srcContent.mcpServers[serverName]) {
+  const srcServers = srcContent && (srcContent.mcpServers || srcContent.servers);
+  if (!srcServers || !srcServers[serverName]) {
     throw new Error(`MCP server "${serverName}" not found in source.`);
   }
-  const serverConfig = srcContent.mcpServers[serverName];
+  const serverConfig = srcServers[serverName];
 
   // Target file
   let tgtContent = { mcpServers: {} };
   if (fs.existsSync(targetPath)) {
-    try {
-      tgtContent = JSON.parse(fs.readFileSync(targetPath, 'utf8')) || { mcpServers: {} };
-      if (!tgtContent.mcpServers) tgtContent.mcpServers = {};
-    } catch (e) {
-      tgtContent = { mcpServers: {} };
+    const rawTgt = fs.readFileSync(targetPath, 'utf8');
+    if (rawTgt.trim().length > 0) {
+      try {
+        tgtContent = JSON.parse(rawTgt);
+      } catch (e) {
+        throw new Error(`Invalid JSON in target file "${targetPath}": ${e.message}`);
+      }
+      if (!tgtContent || typeof tgtContent !== 'object' || Array.isArray(tgtContent)) {
+        throw new Error(`Target file "${targetPath}" must contain a JSON object.`);
+      }
+      if (!tgtContent.mcpServers && !tgtContent.servers) tgtContent.mcpServers = {};
     }
   } else {
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   }
 
-  tgtContent.mcpServers[serverName] = serverConfig;
-  delete srcContent.mcpServers[serverName];
+  const tgtServers = tgtContent.mcpServers || tgtContent.servers;
+  const overwrite = Boolean(options && options.overwrite);
+  if (Object.prototype.hasOwnProperty.call(tgtServers, serverName) && !overwrite) {
+    const msg = getTranslation('overwritePrompt', lang).replace('{itemId}', serverName);
+    if (options && options.returnStatus) {
+      return { success: false, conflict: true, filename: serverName, targetPath, message: msg };
+    }
+    throw new Error(msg);
+  }
 
-  fs.writeFileSync(targetPath, JSON.stringify(tgtContent, null, 2), 'utf8');
-  fs.writeFileSync(sourcePath, JSON.stringify(srcContent, null, 2), 'utf8');
+  tgtServers[serverName] = serverConfig;
+  delete srcServers[serverName];
+
+  sharedArtifactCore.writeJsonAtomicSync(targetPath, tgtContent);
+  sharedArtifactCore.writeJsonAtomicSync(sourcePath, srcContent);
+  return { success: true, targetPath, filename: serverName };
 }
 
-// Move hook between hooks.json files
-async function moveHook(hookName, sourcePath, targetPath, lang) {
-  if (sourcePath.includes('builtin')) {
+// Move hook between hooks.json files (supports object map, { hooks: [...] }, and [...] array formats)
+async function moveHook(hookName, sourcePath, targetPath, lang, options = {}) {
+  if (isProtectedResource(sourcePath) || isProtectedResource(targetPath)) {
     throw new Error(getTranslation('cannotModifyBuiltin', lang));
   }
   if (!fs.existsSync(sourcePath)) {
     throw new Error(`Source file not found: ${sourcePath}`);
   }
-  const srcContent = JSON.parse(fs.readFileSync(sourcePath, 'utf8'));
-  if (!srcContent[hookName]) {
+  if (path.resolve(sourcePath).toLowerCase() === path.resolve(targetPath).toLowerCase()) {
+    const msg = getTranslation('alreadyInFolder', lang).replace('{itemId}', hookName);
+    if (options && options.returnStatus) {
+      return { success: false, alreadyInFolder: true, message: msg };
+    }
+    throw new Error(msg);
+  }
+  let srcContent = JSON.parse(fs.readFileSync(sourcePath, 'utf8'));
+  let hookConfig = null;
+  let hookFromArray = false;
+
+  if (Array.isArray(srcContent)) {
+    const idx = srcContent.findIndex((h, i) => matchesArrayHookEntry(h, i, hookName));
+    if (idx === -1) throw new Error(`Hook "${hookName}" not found in source.`);
+    hookConfig = srcContent[idx];
+    srcContent.splice(idx, 1);
+    hookFromArray = true;
+  } else if (srcContent && Array.isArray(srcContent.hooks)) {
+    const idx = srcContent.hooks.findIndex((h, i) => matchesArrayHookEntry(h, i, hookName));
+    if (idx === -1) throw new Error(`Hook "${hookName}" not found in source.`);
+    hookConfig = srcContent.hooks[idx];
+    srcContent.hooks.splice(idx, 1);
+    hookFromArray = true;
+  } else if (srcContent && srcContent[hookName]) {
+    hookConfig = srcContent[hookName];
+    delete srcContent[hookName];
+  } else {
     throw new Error(`Hook "${hookName}" not found in source.`);
   }
-  const hookConfig = srcContent[hookName];
 
   // Target file
-  let tgtContent = {};
+  let tgtContent = hookFromArray ? { hooks: [] } : {};
   if (fs.existsSync(targetPath)) {
-    try {
-      tgtContent = JSON.parse(fs.readFileSync(targetPath, 'utf8')) || {};
-    } catch (e) {
-      tgtContent = {};
+    const rawTgt = fs.readFileSync(targetPath, 'utf8');
+    if (rawTgt.trim().length > 0) {
+      try {
+        tgtContent = JSON.parse(rawTgt);
+      } catch (e) {
+        throw new Error(`Invalid JSON in target file "${targetPath}": ${e.message}`);
+      }
+      if (!tgtContent || typeof tgtContent !== 'object') {
+        throw new Error(`Target file "${targetPath}" must contain a JSON object or array.`);
+      }
     }
   } else {
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   }
 
-  tgtContent[hookName] = hookConfig;
-  delete srcContent[hookName];
+  const overwrite = Boolean(options && options.overwrite);
+  const existingIdxInArray = (arr) => arr.findIndex((h, i) => matchesArrayHookEntry(h, i, hookName));
+  let hasCollision = false;
+  if (Array.isArray(tgtContent)) {
+    hasCollision = existingIdxInArray(tgtContent) !== -1;
+  } else if (tgtContent && Array.isArray(tgtContent.hooks)) {
+    hasCollision = existingIdxInArray(tgtContent.hooks) !== -1;
+  } else {
+    hasCollision = Object.prototype.hasOwnProperty.call(tgtContent, hookName);
+  }
 
-  fs.writeFileSync(targetPath, JSON.stringify(tgtContent, null, 2), 'utf8');
-  fs.writeFileSync(sourcePath, JSON.stringify(srcContent, null, 2), 'utf8');
+  if (hasCollision && !overwrite) {
+    const msg = getTranslation('overwritePrompt', lang).replace('{itemId}', hookName);
+    if (options && options.returnStatus) {
+      return { success: false, conflict: true, filename: hookName, targetPath, message: msg };
+    }
+    throw new Error(msg);
+  }
+
+  if (Array.isArray(tgtContent)) {
+    const itemToPush = (hookConfig && typeof hookConfig === 'object' && (hookConfig.name || hookConfig.id))
+      ? hookConfig
+      : { id: hookName, name: hookName, ...(hookConfig || {}) };
+    const existingIdx = existingIdxInArray(tgtContent);
+    if (existingIdx !== -1) tgtContent[existingIdx] = itemToPush;
+    else tgtContent.push(itemToPush);
+  } else if (tgtContent && Array.isArray(tgtContent.hooks)) {
+    const itemToPush = (hookConfig && typeof hookConfig === 'object' && (hookConfig.name || hookConfig.id))
+      ? hookConfig
+      : { id: hookName, name: hookName, ...(hookConfig || {}) };
+    const existingIdx = existingIdxInArray(tgtContent.hooks);
+    if (existingIdx !== -1) tgtContent.hooks[existingIdx] = itemToPush;
+    else tgtContent.hooks.push(itemToPush);
+  } else {
+    tgtContent[hookName] = hookConfig;
+  }
+
+  sharedArtifactCore.writeJsonAtomicSync(targetPath, tgtContent);
+  sharedArtifactCore.writeJsonAtomicSync(sourcePath, srcContent);
+  return { success: true, targetPath, filename: hookName };
 }
+
+const WINDOWS_RESERVED_DEVICE_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 
 // Create new resource (plugin, skill, workflow, rule)
 async function createItem(data, lang) {
@@ -513,52 +624,89 @@ async function createItem(data, lang) {
     activeWorkflowsPath
   } = data;
 
+  const rawName = String(name || '').trim();
+  const safeBaseName = path.basename(rawName);
+  if (
+    !rawName
+    || rawName === '.'
+    || rawName === '..'
+    || /[\\/]/.test(rawName)
+    || safeBaseName !== rawName
+    || WINDOWS_RESERVED_DEVICE_RE.test(safeBaseName)
+  ) {
+    throw new Error(getTranslation('invalidPaths', lang));
+  }
+
   let targetDir = '';
+  let expectedBaseRoot = '';
   if (targetType === 'global') {
-    if (category === 'skill') targetDir = path.join(activeSkillsPath, name);
-    else if (category === 'workflow') targetDir = activeWorkflowsPath;
-    else if (category === 'plugin') targetDir = path.join(activePluginsPath, name);
-    else if (category === 'rule') {
+    if (category === 'skill') {
+      expectedBaseRoot = activeSkillsPath;
+      targetDir = activeSkillsPath ? path.join(activeSkillsPath, safeBaseName) : '';
+    } else if (category === 'workflow') {
+      expectedBaseRoot = activeWorkflowsPath;
+      targetDir = activeWorkflowsPath || '';
+    } else if (category === 'plugin') {
+      expectedBaseRoot = activePluginsPath;
+      targetDir = activePluginsPath ? path.join(activePluginsPath, safeBaseName) : '';
+    } else if (category === 'rule') {
       throw new Error(lang === 'ru' 
         ? 'Создание глобальных правил заблокировано: система поддерживает только 2 глобальных системных файла правил (GEMINI.md и AGENTS.md).' 
         : 'Global rule creation is locked: only 2 system global rule files are supported (GEMINI.md and AGENTS.md).');
     }
   } else if (targetType === 'workspace') {
     const wsRoot = targetId;
-    if (category === 'plugin') targetDir = path.join(wsRoot, '.agents', 'plugins', name);
-    else if (category === 'skill') targetDir = path.join(wsRoot, '.agents', 'skills', name);
+    if (!wsRoot) throw new Error(getTranslation('invalidPaths', lang));
+    expectedBaseRoot = wsRoot;
+    if (category === 'plugin') targetDir = path.join(wsRoot, '.agents', 'plugins', safeBaseName);
+    else if (category === 'skill') targetDir = path.join(wsRoot, '.agents', 'skills', safeBaseName);
     else if (category === 'workflow') targetDir = path.join(wsRoot, '.agents', 'workflows');
     else if (category === 'rule') targetDir = path.join(wsRoot, '.agents', 'rules');
   } else if (targetType === 'plugin') {
-    if (category === 'skill') targetDir = path.join(targetId, 'skills', name);
-    else if (category === 'rule') targetDir = path.join(targetId, 'rules');
+    let pluginDir = targetId;
+    if (pluginDir && !path.isAbsolute(pluginDir)) {
+      const candidateGlobal = activePluginsPath ? path.join(activePluginsPath, pluginDir) : '';
+      if (candidateGlobal && fs.existsSync(candidateGlobal)) {
+        pluginDir = candidateGlobal;
+      }
+    }
+    if (!pluginDir || !path.isAbsolute(pluginDir) || !fs.existsSync(pluginDir)) {
+      throw new Error(lang === 'ru' ? 'Целевая папка плагина не найдена.' : 'Target plugin folder not found.');
+    }
+    expectedBaseRoot = pluginDir;
+    if (category === 'skill') targetDir = path.join(pluginDir, 'skills', safeBaseName);
+    else if (category === 'rule') targetDir = path.join(pluginDir, 'rules');
   } else if (targetType === 'connected') {
     const parentDir = targetId;
-    if (category === 'plugin') targetDir = path.join(parentDir, name);
-    else if (category === 'skill') targetDir = path.join(parentDir, name);
+    if (!parentDir) throw new Error(getTranslation('invalidPaths', lang));
+    expectedBaseRoot = parentDir;
+    if (category === 'plugin') targetDir = path.join(parentDir, safeBaseName);
+    else if (category === 'skill') targetDir = path.join(parentDir, safeBaseName);
     else if (category === 'workflow') targetDir = path.join(parentDir, 'workflows');
     else if (category === 'rule') targetDir = path.join(parentDir, 'rules');
   }
 
-  if (!targetDir) {
+  if (!targetDir || !expectedBaseRoot || !isSameOrSubpathOf(targetDir, expectedBaseRoot)) {
     throw new Error(getTranslation('invalidPaths', lang));
   }
   if (isProtectedResource(targetDir)) {
     throw new Error(getTranslation('cannotModifyBuiltin', lang));
   }
 
+  const escapeYaml = sharedArtifactCore.escapeYamlDoubleQuoted;
+
   if (category === 'workflow') {
-    const workflowFile = path.join(targetDir, `${name}.md`);
+    const workflowFile = path.join(targetDir, `${safeBaseName}.md`);
     if (fs.existsSync(workflowFile)) {
-      throw new Error(`File ${name}.md already exists in destination.`);
+      throw new Error(`File ${safeBaseName}.md already exists in destination.`);
     }
     if (!fs.existsSync(targetDir)) {
       fs.mkdirSync(targetDir, { recursive: true });
     }
-    const cleanTitle = displayName || name;
-    const nameField = displayName ? `name: "${displayName}"\n` : '';
+    const cleanTitle = displayName || safeBaseName;
+    const nameField = displayName ? `name: "${escapeYaml(displayName)}"\n` : '';
     const content = `---
-${nameField}description: "${escapeJsString(description || '')}"
+${nameField}description: "${escapeYaml(description || cleanTitle)}"
 ---
 
 #### ${cleanTitle}
@@ -566,20 +714,20 @@ ${nameField}description: "${escapeJsString(description || '')}"
 ## Шаги / Steps
 1. Шаг первый...
 `;
-    fs.writeFileSync(workflowFile, content, 'utf8');
-    vscode.window.showInformationMessage(`Workflow "${name}" created successfully.`);
+    sharedArtifactCore.writeFileAtomicSync(workflowFile, content);
+    vscode.window.showInformationMessage(`Workflow "${safeBaseName}" created successfully.`);
   } else if (category === 'rule') {
-    const ruleFile = path.join(targetDir, `${name}.md`);
+    const ruleFile = path.join(targetDir, `${safeBaseName}.md`);
     if (fs.existsSync(ruleFile)) {
-      throw new Error(`File ${name}.md already exists in destination.`);
+      throw new Error(`File ${safeBaseName}.md already exists in destination.`);
     }
     if (!fs.existsSync(targetDir)) {
       fs.mkdirSync(targetDir, { recursive: true });
     }
-    const cleanTitle = displayName || name;
+    const cleanTitle = displayName || safeBaseName;
     const content = `---
 trigger: always_on
-description: "${escapeJsString(description || cleanTitle)}"
+description: "${escapeYaml(description || cleanTitle)}"
 ---
 
 # ${cleanTitle}
@@ -587,19 +735,19 @@ description: "${escapeJsString(description || cleanTitle)}"
 ## Правила / Rules
 - Описание правила...
 `;
-    fs.writeFileSync(ruleFile, content, 'utf8');
-    vscode.window.showInformationMessage(`Rule "${name}" created successfully.`);
+    sharedArtifactCore.writeFileAtomicSync(ruleFile, content);
+    vscode.window.showInformationMessage(`Rule "${safeBaseName}" created successfully.`);
   } else {
     if (fs.existsSync(targetDir)) {
-      throw new Error(`Folder "${name}" already exists in destination.`);
+      throw new Error(`Folder "${safeBaseName}" already exists in destination.`);
     }
     fs.mkdirSync(targetDir, { recursive: true });
     if (category === 'plugin') {
       fs.mkdirSync(path.join(targetDir, 'skills'), { recursive: true });
       fs.mkdirSync(path.join(targetDir, 'rules'), { recursive: true });
       const manifest = {
-        name: name,
-        displayName: displayName || name,
+        name: safeBaseName,
+        displayName: displayName || safeBaseName,
         description: description || '',
         version: version || '1.0.0',
         author: author || ''
@@ -607,21 +755,27 @@ description: "${escapeJsString(description || cleanTitle)}"
       if (repository && typeof repository === 'string' && repository.trim()) {
         manifest.repository = repository.trim();
       }
-      fs.writeFileSync(path.join(targetDir, 'plugin.json'), JSON.stringify(manifest, null, 2), 'utf8');
-      vscode.window.showInformationMessage(`Plugin "${name}" created successfully.`);
+      sharedArtifactCore.writeJsonAtomicSync(path.join(targetDir, 'plugin.json'), manifest);
+      vscode.window.showInformationMessage(`Plugin "${safeBaseName}" created successfully.`);
     } else if (category === 'skill') {
       if (createScripts) fs.mkdirSync(path.join(targetDir, 'scripts'), { recursive: true });
       if (createExamples) fs.mkdirSync(path.join(targetDir, 'examples'), { recursive: true });
       if (createDocs) fs.mkdirSync(path.join(targetDir, 'docs'), { recursive: true });
       if (createResources) fs.mkdirSync(path.join(targetDir, 'resources'), { recursive: true });
 
-      const cleanTitle = displayName || name;
-      const nameField = displayName ? `name: "${displayName}"\n` : '';
+      const cleanTitle = displayName || safeBaseName;
+      const skillSlug = safeBaseName
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .replace(/-{2,}/g, '-') || 'new-skill';
+      const skillDesc = (description && String(description).trim()) ? String(description).trim() : cleanTitle;
       const content = `---
-${nameField}description: "${escapeJsString(description || '')}"
+name: ${skillSlug}
+description: "${escapeYaml(skillDesc)}"
 ---
 
-#### ${cleanTitle}
+# ${cleanTitle}
 
 ## Когда использовать (When to use)
 - Используй этот навык при...
@@ -629,26 +783,28 @@ ${nameField}description: "${escapeJsString(description || '')}"
 ## Как использовать (How to use)
 1. Шаги...
 `;
-      fs.writeFileSync(path.join(targetDir, 'SKILL.md'), content, 'utf8');
-      vscode.window.showInformationMessage(`Skill "${name}" created successfully.`);
+      sharedArtifactCore.writeFileAtomicSync(path.join(targetDir, 'SKILL.md'), content);
+      vscode.window.showInformationMessage(`Skill "${safeBaseName}" created successfully.`);
     }
   }
 }
 
-// Delete item (with protection for built-in and global protected items)
-async function deleteItem(category, itemId, displayName, physicalPath, lang, activeSkillsPath) {
+// Delete item (with protection for built-in and global protected items; supports pre-confirmed Webview modal options)
+async function deleteItem(category, itemId, displayName, physicalPath, lang, activeSkillsPath, options = {}) {
   // Builtin and protected checks
-  const lowerId = (itemId || '').toLowerCase();
+  const lowerId = String(itemId || '').toLowerCase();
   if (
-    (lowerId && (lowerId.startsWith('builtin-') || lowerId.includes('builtin'))) ||
+    (lowerId && lowerId.startsWith('builtin-')) ||
     isProtectedResource(physicalPath)
   ) {
     throw new Error(getTranslation('cannotModifyBuiltin', lang));
   }
 
-  if (!fs.existsSync(physicalPath)) {
+  if (!physicalPath || !fs.existsSync(physicalPath)) {
     throw new Error(`File or folder not found: ${physicalPath}`);
   }
+
+  const preConfirmed = Boolean(options && options.confirmed === true);
 
   if (category === 'plugin') {
     const optDeleteAll = lang === 'ru' ? 'Удалить всё' : 'Delete all';
@@ -657,11 +813,20 @@ async function deleteItem(category, itemId, displayName, physicalPath, lang, act
     const skillsDir = path.join(physicalPath, 'skills');
     const hasSkills = fs.existsSync(skillsDir) && fs.readdirSync(skillsDir).filter(f => {
       const p = path.join(skillsDir, f);
-      return fs.statSync(p).isDirectory();
+      try { return fs.statSync(p).isDirectory(); } catch (_) { return false; }
     }).length > 0;
 
-    let choice;
-    if (hasSkills) {
+    let choice = null;
+    let moveTargetMode = null;
+
+    if (preConfirmed) {
+      if (hasSkills && (options.moveSkillsTo === 'global' || options.moveSkillsTo === 'workspace')) {
+        choice = optMoveSkills;
+        moveTargetMode = options.moveSkillsTo;
+      } else {
+        choice = optDeleteAll;
+      }
+    } else if (hasSkills) {
       choice = await vscode.window.showWarningMessage(
         lang === 'ru' 
           ? `Удалить плагин "${displayName || itemId}"? Внутри него есть вложенные навыки. Вы можете переместить их перед удалением.`
@@ -686,28 +851,29 @@ async function deleteItem(category, itemId, displayName, physicalPath, lang, act
     if (!choice) return false;
 
     if (choice === optMoveSkills) {
-      const optGlobal = lang === 'ru' ? 'Глобальные навыки' : 'Global Skills';
-      const optWorkspace = lang === 'ru' ? 'Навыки текущей рабочей области' : 'Workspace Skills';
-      
-      const destChoice = await vscode.window.showQuickPick(
-        [
-          { label: optGlobal, id: 'global' },
-          { label: optWorkspace, id: 'workspace' }
-        ],
-        { placeHolder: lang === 'ru' ? 'Выберите назначение для вложенных навыков' : 'Select destination for nested skills' }
-      );
-      
-      if (!destChoice) return false;
+      if (!moveTargetMode) {
+        const optGlobal = lang === 'ru' ? 'Глобальные навыки' : 'Global Skills';
+        const optWorkspace = lang === 'ru' ? 'Навыки текущей рабочей области' : 'Workspace Skills';
+        const destChoice = await vscode.window.showQuickPick(
+          [
+            { label: optGlobal, id: 'global' },
+            { label: optWorkspace, id: 'workspace' }
+          ],
+          { placeHolder: lang === 'ru' ? 'Выберите назначение для вложенных навыков' : 'Select destination for nested skills' }
+        );
+        if (!destChoice) return false;
+        moveTargetMode = destChoice.id;
+      }
 
       let targetSkillsDir = '';
-      if (destChoice.id === 'global') {
+      if (moveTargetMode === 'global') {
         targetSkillsDir = activeSkillsPath;
       } else {
-        const wsFolder = vscode.workspace.workspaceFolders?.[0];
-        if (!wsFolder) {
+        const wsPath = (options && options.workspaceRoot) || (vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath);
+        if (!wsPath) {
           throw new Error(lang === 'ru' ? 'Нет открытой рабочей области.' : 'No open workspace folder.');
         }
-        targetSkillsDir = path.join(wsFolder.uri.fsPath, '.agents', 'skills');
+        targetSkillsDir = path.join(wsPath, '.agents', 'skills');
       }
 
       if (!fs.existsSync(targetSkillsDir)) {
@@ -724,7 +890,7 @@ async function deleteItem(category, itemId, displayName, physicalPath, lang, act
             destPath = path.join(targetSkillsDir, `${f}-${counter}`);
             counter++;
           }
-          fs.renameSync(srcPath, destPath);
+          safeMoveDir(srcPath, destPath);
         }
       }
       
@@ -736,11 +902,13 @@ async function deleteItem(category, itemId, displayName, physicalPath, lang, act
     if (choice === optDeleteAll || choice === optMoveSkills) {
       const dirName = path.basename(physicalPath);
       fs.rmSync(physicalPath, { recursive: true, force: true });
-      try {
-        removeAntigravityPluginFromConfig(dirName);
-        if (itemId && itemId !== dirName) removeAntigravityPluginFromConfig(itemId);
-        removeExcludeFromJsonConfig(getGlobalPluginsJsonPath(), dirName, physicalPath);
-      } catch (_) {}
+      if (!(typeof isDshRuntime === 'function' && isDshRuntime())) {
+        try {
+          removeAntigravityPluginFromConfig(dirName);
+          if (itemId && itemId !== dirName) removeAntigravityPluginFromConfig(itemId);
+          removeExcludeFromJsonConfig(getGlobalPluginsJsonPath(), dirName, physicalPath);
+        } catch (_) {}
+      }
       vscode.window.showInformationMessage(
         lang === 'ru' ? `Плагин "${displayName || itemId}" успешно удален.` : `Plugin "${displayName || itemId}" deleted successfully.`
       );
@@ -748,24 +916,27 @@ async function deleteItem(category, itemId, displayName, physicalPath, lang, act
     }
     return false;
   } else {
-    const confirmMsg = lang === 'ru'
-      ? `Вы уверены, что хотите удалить ${category === 'skill' ? 'навык' : category === 'workflow' ? 'воркфлоу' : category === 'rule' ? 'правило' : 'хук'} "${displayName || itemId}"?`
-      : `Are you sure you want to delete ${category === 'skill' ? 'skill' : category === 'workflow' ? 'workflow' : category === 'rule' ? 'rule' : 'hook'} "${displayName || itemId}"?`;
-    
-    const choice = await vscode.window.showWarningMessage(
-      confirmMsg,
-      { modal: true },
-      lang === 'ru' ? 'Да' : 'Yes'
-    );
+    let shouldDelete = preConfirmed;
+    if (!preConfirmed) {
+      const confirmMsg = lang === 'ru'
+        ? `Вы уверены, что хотите удалить ${category === 'skill' ? 'навык' : category === 'workflow' ? 'воркфлоу' : category === 'rule' ? 'правило' : 'хук'} "${displayName || itemId}"?`
+        : `Are you sure you want to delete ${category === 'skill' ? 'skill' : category === 'workflow' ? 'workflow' : category === 'rule' ? 'rule' : 'hook'} "${displayName || itemId}"?`;
+      const choice = await vscode.window.showWarningMessage(
+        confirmMsg,
+        { modal: true },
+        lang === 'ru' ? 'Да' : 'Yes'
+      );
+      shouldDelete = choice === (lang === 'ru' ? 'Да' : 'Yes');
+    }
 
-    if (choice === (lang === 'ru' ? 'Да' : 'Yes')) {
+    if (shouldDelete) {
       const dirName = path.basename(physicalPath);
       if (fs.statSync(physicalPath).isDirectory()) {
         fs.rmSync(physicalPath, { recursive: true, force: true });
       } else {
         fs.unlinkSync(physicalPath);
       }
-      if (category === 'skill') {
+      if (category === 'skill' && !(typeof isDshRuntime === 'function' && isDshRuntime())) {
         try {
           removeExcludeFromJsonConfig(getGlobalSkillsJsonPath(), dirName, physicalPath);
         } catch (_) {}
@@ -800,8 +971,7 @@ async function moveItem(physicalPath, targetDir, options = {}) {
     const serverName = (options && options.itemId) || path.basename(physicalPath);
     const targetFile = targetDir.endsWith('.json') ? targetDir : path.join(targetDir, 'mcp_config.json');
     try {
-      await moveMcpServer(serverName, physicalPath, targetFile, lang);
-      return { success: true, targetPath: targetFile, filename: serverName };
+      return await moveMcpServer(serverName, physicalPath, targetFile, lang, { overwrite, returnStatus: true });
     } catch (err) {
       return { success: false, message: err.message };
     }
@@ -811,8 +981,7 @@ async function moveItem(physicalPath, targetDir, options = {}) {
     const hookName = (options && options.itemId) || path.basename(physicalPath);
     const targetFile = targetDir.endsWith('.json') ? targetDir : path.join(targetDir, 'hooks.json');
     try {
-      await moveHook(hookName, physicalPath, targetFile, lang);
-      return { success: true, targetPath: targetFile, filename: hookName };
+      return await moveHook(hookName, physicalPath, targetFile, lang, { overwrite, returnStatus: true });
     } catch (err) {
       return { success: false, message: err.message };
     }
@@ -858,133 +1027,33 @@ async function moveItem(physicalPath, targetDir, options = {}) {
 
   safeMoveDir(physicalPath, targetFile);
 
-  // Synchronize configuration manifests
-  try {
-    const isSkill = category === 'skill' || (physicalPath.endsWith('.md') && physicalPath.toLowerCase().includes('skills'));
-    const isPlugin = category === 'plugin' || fs.existsSync(path.join(targetFile, 'plugin.json'));
+  // Synchronize configuration manifests (Antigravity runtimes only; DSH tracks via sources.json / global.json)
+  if (!(typeof isDshRuntime === 'function' && isDshRuntime())) {
+    try {
+      const isSkill = category === 'skill' || (physicalPath.endsWith('.md') && physicalPath.toLowerCase().includes('skills'));
+      const isPlugin = category === 'plugin' || fs.existsSync(path.join(targetFile, 'plugin.json'));
 
-    if (isSkill) {
-      const globalSkillsJson = getGlobalSkillsJsonPath();
-      removeExcludeFromJsonConfig(globalSkillsJson, filename);
-      if (enableInWorkspaceRoot) {
-        await toggleSkillProject(enableInWorkspaceRoot, targetFile, filename, 'enable', lang);
+      if (isSkill) {
+        const globalSkillsJson = getGlobalSkillsJsonPath();
+        removeExcludeFromJsonConfig(globalSkillsJson, filename, physicalPath);
+        if (enableInWorkspaceRoot) {
+          await toggleSkillProject(enableInWorkspaceRoot, targetFile, filename, 'enable', lang);
+        }
+      } else if (isPlugin) {
+        const globalPluginsJson = getGlobalPluginsJsonPath();
+        setPluginManifestDisabled(targetFile, false);
+        removeAntigravityPluginFromConfig(filename);
+        removeExcludeFromJsonConfig(globalPluginsJson, filename, physicalPath);
+        if (enableInWorkspaceRoot) {
+          await togglePluginProject(enableInWorkspaceRoot, targetFile, filename, 'enable', lang);
+        }
       }
-    } else if (isPlugin) {
-      const globalPluginsJson = getGlobalPluginsJsonPath();
-      setPluginManifestDisabled(targetFile, false);
-      removeAntigravityPluginFromConfig(filename);
-      removeExcludeFromJsonConfig(globalPluginsJson, filename);
+    } catch (syncErr) {
+      logDebug(`Error syncing configs after move: ${syncErr.message}`);
     }
-  } catch (syncErr) {
-    logDebug(`Error syncing configs after move: ${syncErr.message}`);
   }
 
   return { success: true, targetPath: targetFile, filename: filename };
-}
-
-// Migrate storage folders to new structure on storage path change
-async function migrateStorage(oldPath, newPath, lang) {
-  if (!fs.existsSync(oldPath)) return;
-  const entries = fs.readdirSync(oldPath, { withFileTypes: true });
-  if (entries.length === 0) return;
-
-  await vscode.window.withProgress({
-    location: vscode.ProgressLocation.Notification,
-    title: getTranslation('migratingTitle', lang),
-    cancellable: false
-  }, async () => {
-    let count = 0;
-    const categories = ['plugins', 'skills', 'workflows'];
-    
-    // Ensure destination folders exist
-    categories.forEach(cat => {
-      const destCatPath = path.join(newPath, cat);
-      if (!fs.existsSync(destCatPath)) {
-        fs.mkdirSync(destCatPath, { recursive: true });
-      }
-    });
-
-    for (const entry of entries) {
-      const src = path.join(oldPath, entry.name);
-      
-      if (categories.includes(entry.name)) {
-        if (entry.isDirectory()) {
-          try {
-            const subEntries = fs.readdirSync(src);
-            for (const subName of subEntries) {
-              const subSrc = path.join(src, subName);
-              const subDest = path.join(newPath, entry.name, subName);
-              if (fs.existsSync(subDest)) {
-                fs.renameSync(subDest, subDest + '_bak_' + Date.now());
-              }
-              safeMoveDir(subSrc, subDest);
-              count++;
-            }
-            fs.rmdirSync(src);
-          } catch (e) {
-            logDebug(`Error migrating subcategory ${entry.name}: ${e.message}`);
-          }
-        }
-      } else {
-        // Legacy root plugin folder, migrate to newPath/plugins/
-        const dest = path.join(newPath, 'plugins', entry.name);
-        try {
-          if (fs.existsSync(dest)) {
-            fs.renameSync(dest, dest + '_bak_' + Date.now());
-          }
-          safeMoveDir(src, dest);
-          count++;
-        } catch (e) {
-          logDebug(`Error migrating legacy item ${entry.name}: ${e.message}`);
-        }
-      }
-    }
-
-    const msg = getTranslation('migrationFinished', lang).replace('{count}', count);
-    vscode.window.showInformationMessage(msg);
-  });
-}
-
-// Resolve conflict between active and storage versions
-async function resolveConflict(data, lang) {
-  const { id, category, resolution, activePath, storagePath, isDir } = data;
-  logDebug(`resolveConflict id=${id}, resolution=${resolution}, category=${category}`);
-  
-  if (resolution === 'merge') {
-    if (isDir) {
-      twoWayMergeDirs(activePath, storagePath);
-      if (fs.existsSync(activePath)) {
-        fs.rmSync(activePath, { recursive: true, force: true });
-      }
-      createLink(storagePath, activePath, true, category);
-    } else {
-      const parsed = path.parse(storagePath);
-      const backupName = `${parsed.name}_backup_${Date.now()}${parsed.ext}`;
-      const backupPath = path.join(parsed.dir, backupName);
-      fs.copyFileSync(storagePath, backupPath);
-      if (fs.existsSync(activePath)) {
-        fs.unlinkSync(activePath);
-      }
-      createLink(storagePath, activePath, false, category);
-    }
-    vscode.window.showInformationMessage(getTranslation('mergeSuccess', lang));
-  } else if (resolution === 'active') {
-    if (fs.existsSync(storagePath)) {
-      fs.rmSync(storagePath, { recursive: true, force: true });
-    }
-    vscode.window.showInformationMessage(getTranslation('conflictResolved', lang));
-  } else if (resolution === 'storage') {
-    if (fs.existsSync(activePath)) {
-      fs.rmSync(activePath, { recursive: true, force: true });
-    }
-    vscode.window.showInformationMessage(getTranslation('conflictResolved', lang));
-  } else if (resolution === 'keepBoth') {
-    const parsed = path.parse(storagePath);
-    const backupName = `${parsed.name}_backup_${Date.now()}${parsed.ext}`;
-    const backupPath = path.join(parsed.dir, backupName);
-    fs.renameSync(storagePath, backupPath);
-    vscode.window.showInformationMessage(getTranslation('conflictResolved', lang));
-  }
 }
 
 // Safely updates plugin.json metadata fields (displayName, version, author, repository, description)
@@ -1018,7 +1087,7 @@ async function savePluginMetadata(physicalPath, metadata = {}, lang = 'en') {
     }
   }
 
-  fs.writeFileSync(pluginJsonPath, JSON.stringify(data, null, 2), 'utf8');
+  sharedArtifactCore.writeJsonAtomicSync(pluginJsonPath, data);
   return data;
 }
 
@@ -1060,8 +1129,6 @@ module.exports = {
   deleteItem,
   moveItem,
   isProtectedResource,
-  resolveConflict,
-  migrateStorage,
   savePluginMetadata,
   updateSkillFileMarks
 };

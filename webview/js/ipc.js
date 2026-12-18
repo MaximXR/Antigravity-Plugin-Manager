@@ -8,11 +8,6 @@ function handleIncomingMessage(message) {
       break;
 
     case 'init':
-      if (storagePathDisplay) {
-        storagePathDisplay.textContent = message.storagePath || '';
-        storagePathDisplay.title = message.storagePath || '';
-      }
-      
       // Set stats
       if (valPlugins && message.stats) valPlugins.textContent = message.stats.activePlugins + '/' + message.stats.totalPlugins;
       if (valSkills && message.stats) valSkills.textContent = message.stats.skills;
@@ -56,9 +51,18 @@ function handleIncomingMessage(message) {
           updateEngineWarningToolbarBadge();
         }
       }
+      if (message.ruleByteLimit) {
+        window.RULE_PER_FILE_BYTE_LIMIT = Number(message.ruleByteLimit);
+      }
       if (message.updatesState) {
         updatesData = message.updatesState;
         updateToolbarBadge();
+      } else if (message.updatesState === null) {
+        updatesData = null;
+        updateToolbarBadge();
+      }
+      if (typeof window.onCreateItemCommitted === 'function') {
+        window.onCreateItemCommitted();
       }
       clearAllItemLoaders();
       
@@ -67,7 +71,6 @@ function handleIncomingMessage(message) {
         try { renderAntigravityProjectsSelector(); } catch (e) { console.error('renderAntigravityProjectsSelector error:', e); }
         try { renderConnectedFolders(); } catch (e) { console.error('renderConnectedFolders error:', e); }
         try { renderWorkspaceSelector(); } catch (e) { console.error('renderWorkspaceSelector error:', e); }
-        try { renderConflicts(); } catch (e) { console.error('renderConflicts error:', e); }
         try { renderCurrentTab(); } catch (e) { console.error('renderCurrentTab error:', e); }
         
         if (!hasScrolledToTabs) {
@@ -175,10 +178,13 @@ function handleIncomingMessage(message) {
       try { if (typeof renderCurrentTab === 'function') renderCurrentTab(); } catch (_) {}
       break;
 
-    case 'error':
+    case 'error': {
       document.body.classList.remove('loading');
       document.querySelectorAll('.refresh-spin-icon').forEach(icon => icon.classList.remove('rotating'));
       clearAllItemLoaders();
+      const errText = message.message || t('operationFailed', 'Operation failed.');
+      let handledInModal = false;
+
       const dshInstallBtn = document.getElementById('btn-dsh-install-plugin');
       if (dshInstallBtn) {
         dshInstallBtn.disabled = false;
@@ -189,21 +195,36 @@ function handleIncomingMessage(message) {
       if (dshErrBox && message.message) {
         dshErrBox.textContent = '❌ ' + message.message;
         dshErrBox.style.display = 'block';
+        handledInModal = true;
       }
-      
-      const dLoader = document.getElementById('detail-loader');
-      const dSwitch = document.getElementById('detail-switch-container');
-      if (dLoader && dSwitch && activePluginId) {
+
+      const openMoveEl = document.getElementById('move-modal');
+      if (openMoveEl && openMoveEl.style.display === 'flex' && typeof showMoveError === 'function') {
+        showMoveError(errText);
+        handledInModal = true;
+      }
+
+      const openCreateEl = document.getElementById('create-modal');
+      if (openCreateEl && openCreateEl.style.display === 'flex' && typeof showCreateError === 'function') {
+        if (typeof window.resetCreateModalPending === 'function') window.resetCreateModalPending();
+        showCreateError(errText);
+        handledInModal = true;
+      }
+
+      if (typeof cancelSyncingStateOnError === 'function') {
+        cancelSyncingStateOnError(handledInModal ? '' : errText);
+      }
+
+      if (activePluginId) {
         const plugin = pluginsData.find(p => p.id === activePluginId);
-        dLoader.style.display = 'none';
-        dSwitch.style.display = plugin && plugin.isLocal ? 'none' : 'block';
-        
-        const detailToggle = document.getElementById('detail-plugin-toggle');
-        if (detailToggle && plugin) {
-          detailToggle.checked = plugin.isEnabled;
+        const heroToggle = document.getElementById('hero-plugin-toggle');
+        if (heroToggle && plugin) {
+          heroToggle.checked = Boolean(plugin.isGloballyEnabled);
+          heroToggle.disabled = false;
         }
       }
       break;
+    }
   }
 }
 

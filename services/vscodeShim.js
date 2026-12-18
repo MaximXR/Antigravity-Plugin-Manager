@@ -5,7 +5,6 @@
  */
 
 const path = require('path');
-const os = require('os');
 
 const shimState = {
   activeLanguage: 'ru',
@@ -112,8 +111,7 @@ const vscodeShim = {
   },
   _setState: (newState) => {
     Object.assign(shimState, newState);
-  },
-  _getState: () => ({ ...shimState })
+  }
 };
 
 module.exports = vscodeShim;

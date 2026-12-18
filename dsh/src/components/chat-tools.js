@@ -105,11 +105,7 @@ const ChatToolItemRow = memo(function ChatToolItemRow({ item }) {
 function ChatToolsSection({
   ctx,
   projectPath,
-  liveSessions = [],
   activeSessionId,
-  initialTitle = '',
-  inModal = false,
-  searchQuery = '',
   busyRebuild,
   onRebuildCache,
   onError,
@@ -124,22 +120,15 @@ function ChatToolsSection({
   const [tailExpanded, setTailExpanded] = useState(false);
   const [turnSeq, setTurnSeq] = useState(0);
 
-  // Follow active chat unless manually chosen (or pinned by modal)
   useEffect(() => {
-    if (inModal && activeSessionId) {
+    if (activeSessionId) {
       setChosenSession(activeSessionId);
-      return;
     }
-    if (activeSessionId && (!chosenSession || !liveSessions.some(s => s.sessionId === chosenSession))) {
-      setChosenSession(activeSessionId);
-    } else if (!chosenSession && liveSessions.length > 0) {
-      setChosenSession(liveSessions[0].sessionId);
-    }
-  }, [inModal, activeSessionId, liveSessions, chosenSession]);
+  }, [activeSessionId]);
 
   // Subscribe to uiSession.sessionStatus so when a model step completes (locking cache), view updates automatically (0% idle CPU)
   useEffect(() => {
-    const statusStore = service(ctx, 'uiSession')?.sessionStatus;
+    const statusStore = sessionStatusOf(ctx);
     if (typeof statusStore?.subscribe !== 'function') return undefined;
     let wasRunning = false;
     const unsub = statusStore.subscribe(() => {
@@ -189,8 +178,7 @@ function ChatToolsSection({
   }, [loadReport, turnSeq]);
 
   const items = report?.items ?? [];
-  const effectiveQuery = inModal ? modalSearch : searchQuery;
-  const q = String(effectiveQuery ?? '').trim().toLowerCase();
+  const q = String(modalSearch ?? '').trim().toLowerCase();
 
   const filteredItems = useMemo(() => items.filter(it => {
     if (kindFilter === 'mcp' && it.origin !== 'project-set' && it.origin !== 'external-mcp' && it.origin !== 'router') return false;
@@ -234,18 +222,9 @@ function ChatToolsSection({
 
   const sum = report?.summary;
   const targetSessionId = report?.sessionId ?? chosenSession ?? '';
-  const liveRowTitle = liveSessions.find(s => s.sessionId === targetSessionId)?.title ?? '';
-  const resolvedChatTitle = sessionTitleOf(
-    ctx,
-    targetSessionId,
-    report?.sessionTitle || liveRowTitle || initialTitle || '',
-  );
-  const projectLabel = projectPath
-    ? (projectPath.split(/[\\/]/).filter(Boolean).pop() ?? projectPath)
-    : '';
   const hasDeferred = (report?.deferredServers?.length ?? 0) > 0;
   const pendingCount = report?.pendingChangesCount ?? 0;
-  const hasNarrowToolFilter = kindFilter !== 'all' || (inModal && modalSearch.trim().length > 0);
+  const hasNarrowToolFilter = kindFilter !== 'all' || modalSearch.trim().length > 0;
 
   const catBtn = (id, label) => h('button', {
     key: id,
@@ -266,33 +245,7 @@ function ChatToolsSection({
               title: report.cacheLocked
                 ? 'Чат уже отправлял запросы к модели: верхний блок request.tools и contents[0] заморожены ради 99% кэша Google. Новые плагины до /compact подключаются через хвост.'
                 : 'До первого сообщения в чате (или сразу после /compact): все изменения применяются напрямую без расхода кэша.',
-            }, h('span', { className: 'psx-dot' }), report.cacheLocked ? 'Кэш защищён (заморожен)' : 'Чистый старт (до 1-го шага)') : null),
-          !inModal ? (
-            report?.hasLiveSession || targetSessionId
-              ? h('div', { className: 'psx-chat-identity' },
-                  h('div', { className: 'psx-chat-title-line' },
-                    h('span', { className: 'psx-chat-title' },
-                      resolvedChatTitle || 'Новый чат (без названия)'),
-                    targetSessionId ? h('span', {
-                      className: 'psx-chat-uuid',
-                      title: targetSessionId,
-                    }, `#${shortSessionId(targetSessionId)}`) : null),
-                  projectLabel ? h('div', { className: 'psx-chat-project', title: projectPath },
-                    'Проект: ',
-                    h('span', { className: 'psx-chat-project-name' }, projectLabel)) : null)
-              : h('div', { className: 'psx-desc' },
-                  'Открытых чатов в этом проекте сейчас нет — показан предварительный расчёт для нового чата.')
-          ) : null),
-        !inModal && liveSessions.length > 1 ? h('select', {
-          className: 'psx-mode-select',
-          value: chosenSession,
-          'aria-label': 'Выбор открытого чата',
-          title: 'Выберите открытый чат проекта для просмотра его инструментов',
-          onChange: ev => setChosenSession(ev.target.value),
-        }, ...liveSessions.map(s => h('option', {
-          key: s.sessionId,
-          value: s.sessionId,
-        }, formatSessionOptionLabel(ctx, s.sessionId, s.title)))) : null,
+            }, h('span', { className: 'psx-dot' }), report.cacheLocked ? 'Кэш защищён (заморожен)' : 'Чистый старт (до 1-го шага)') : null)),
         hasDeferred ? h('button', {
           type: 'button',
           className: 'psx-btn psx-btn-xs psx-btn-probe',
@@ -369,7 +322,7 @@ function ChatToolsSection({
           catBtn('tail', 'В хвосте (Lazy/Кратко)'),
           catBtn('held', 'Отложенные до /compact'),
           catBtn('builtin', 'Штатные DSH')),
-        inModal ? h('div', { className: 'psx-search-wrap', style: { maxWidth: '240px', marginLeft: 0 } },
+        h('div', { className: 'psx-search-wrap', style: { maxWidth: '240px', marginLeft: 0 } },
           h('input', {
             className: 'psx-search-input',
             type: 'text',
@@ -384,7 +337,7 @@ function ChatToolsSection({
             tabIndex: modalSearch ? 0 : -1,
             'aria-label': 'Очистить поиск',
             onClick: () => setModalSearch(''),
-          }, '✕')) : null)),
+          }, '✕')))),
 
     ...(groupedSections.length > 0
       ? groupedSections.flatMap((sec, secIdx) => {
@@ -419,7 +372,7 @@ function ChatToolsSection({
               className: 'psx-btn psx-btn-xs',
               onClick: () => {
                 setKindFilter('all');
-                if (inModal) setModalSearch('');
+                setModalSearch('');
               },
             }, `Показать все (${items.length})`) : null))]));
 }
@@ -530,7 +483,7 @@ function ChatToolsModalContent({ ctx, target }) {
             type: 'button',
             className: 'psx-btn psx-btn-xs',
             title: 'Открыть полную панель «Плагины проекта» для переключения наборов и режимов MCP',
-            onClick: () => UiStore.openProjectSetsPanel(ctx, 'sets'),
+            onClick: () => UiStore.openProjectSetsPanel(ctx),
           }, 'Плагины проекта ↗'),
           h('button', {
             type: 'button',
@@ -546,10 +499,7 @@ function ChatToolsModalContent({ ctx, target }) {
           key: `${target.sessionId || target.projectPath || 'preview'}:${reloadSeq}`,
           ctx,
           projectPath: target.projectPath,
-          liveSessions: [],
           activeSessionId: target.sessionId || '',
-          initialTitle: liveTitle,
-          inModal: true,
           busyRebuild,
           onRebuildCache: handleRebuild,
           onError: msg => setModalError(msg),

@@ -2,11 +2,14 @@
  * Shared Host utilities, safe Cordis service reader, bounded canonical JSON cache,
  * and atomic JSON persistence for `@maximxr/dsh-project-sets`.
  */
-import {
-  mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
-} from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { artifactCore } from './vendor.js';
+
+const execFileAsync = promisify(execFile);
 
 export const MAX_BODY_BYTES = 256 * 1024;
 const MAX_CACHE_ENTRIES = 512;
@@ -43,11 +46,7 @@ export function positive(value, fallback, min, max) {
 }
 
 export function canonical(path) {
-  try {
-    return realpathSync(path);
-  } catch {
-    return resolve(path);
-  }
+  return artifactCore.canonicalPath(path);
 }
 
 export function fileCacheKey(filePath) {
@@ -140,23 +139,10 @@ export function invalidateJsonCache(path) {
 
 export function writeJsonAtomic(path, document) {
   const key = fileCacheKey(path);
-  mkdirSync(dirname(path), { recursive: true });
-  const temp = join(dirname(path), `.sets.json.tmp-${process.pid}-${randomUUID()}`);
   try {
-    const payload = `${JSON.stringify(document, null, 2)}\n`;
-    writeFileSync(temp, payload, { encoding: 'utf8', flag: 'wx' });
-    try {
-      renameSync(temp, path);
-    } catch (err) {
-      if (err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES')) {
-        writeFileSync(path, payload, 'utf8');
-      } else {
-        throw err;
-      }
-    }
+    artifactCore.writeJsonAtomicSync(path, document);
   } finally {
     jsonCache.delete(key);
-    rmSync(temp, { force: true });
   }
 }
 
@@ -209,7 +195,56 @@ export function markdownFiles(path) {
 }
 
 export function stripFrontmatter(text) {
-  return text.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').trim();
+  return artifactCore.stripFrontmatter(text);
+}
+
+export async function readRequestBody(request) {
+  const chunks = [];
+  let totalBytes = 0;
+  for await (const chunk of request) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > MAX_BODY_BYTES) {
+      const error = new Error(`request body exceeds ${MAX_BODY_BYTES} bytes`);
+      error.statusCode = 413;
+      throw error;
+    }
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch (cause) {
+    const error = new Error(`Invalid JSON body: ${messageOf(cause)}`);
+    error.statusCode = 400;
+    throw error;
+  }
+}
+
+export async function runFolderPicker(allowFolderPicker) {
+  if (process.platform !== 'win32' || allowFolderPicker === false) {
+    return { status: 501, payload: { ok: false, error: 'выбор папки доступен только в Windows' } };
+  }
+  const script = join(dirname(fileURLToPath(import.meta.url)), '..', 'pick-folder.ps1');
+  if (!existsSync(script)) {
+    return { status: 500, payload: { ok: false, error: `нет скрипта выбора папки: ${script}` } };
+  }
+  try {
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script],
+      {
+        encoding: 'utf8',
+        timeout: 120_000,
+        shell: false,
+        windowsHide: true,
+      },
+    );
+    return { status: 200, payload: { ok: true, path: (stdout || '').trim() || null } };
+  } catch (error) {
+    return { status: 200, payload: { ok: false, error: messageOf(error) } };
+  }
 }
 
 export function sameStringArray(left, right) {

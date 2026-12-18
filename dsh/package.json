@@ -1,6 +1,6 @@
 {
   "name": "@maximxr/dsh-project-sets",
-  "version": "1.2.28-dev",
+  "version": "1.2.28",
   "description": "Unified AI Skill & Plugin Manager for DeepSeek Harness: per-project capability sets (rules, skills, and cache-stable shared Host MCP pool with Lazy/Brief/Eager modes & chat tool context inspector).",
   "private": false,
   "publishConfig": {
@@ -17,6 +17,8 @@
   "icon": "./icon.svg",
   "keywords": [
     "dsh-plugin",
+    "dsh",
+    "cordis",
     "project-sets",
     "plugin-manager",
     "skill-manager",

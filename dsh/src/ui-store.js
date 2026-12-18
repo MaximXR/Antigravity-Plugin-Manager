@@ -74,8 +74,8 @@ const UiStore = (() => {
   let activeBadge = null;
   let badgeInFlightSid = '';
   let badgeInFlight = null;
+  let badgeReqSeq = 0;
   let modalTarget = null;
-  let pendingPanelTab = '';
   const uiListeners = new Set();
   const badgeListeners = new Set();
   const modalListeners = new Set();
@@ -125,10 +125,11 @@ const UiStore = (() => {
     if (typeof fetch !== 'function') return null;
 
     badgeInFlightSid = sid;
+    const mySeq = ++badgeReqSeq;
     const req = (async () => {
       try {
         const data = await readChatBadge(sid);
-        if (!data || !uiPrefs.showLiveIndicators) return null;
+        if (!data || !uiPrefs.showLiveIndicators || mySeq < badgeReqSeq) return null;
         const badge = {
           sessionId: data.sessionId || sid,
           hasLiveSession: Boolean(data.hasLiveSession),
@@ -183,21 +184,14 @@ const UiStore = (() => {
     emit(modalListeners);
   }
 
-  function openProjectSetsPanel(ctx, initialTab = '') {
+  function openProjectSetsPanel(ctx) {
     closeModal();
-    if (initialTab) pendingPanelTab = initialTab;
     try {
       const layout = service(ctx, 'layout');
       if (typeof layout?.selectPanel === 'function') {
         layout.selectPanel(PANEL_ID);
       }
     } catch {}
-  }
-
-  function consumePendingPanelTab() {
-    const tab = pendingPanelTab;
-    pendingPanelTab = '';
-    return tab;
   }
 
   function useStoreSlice(getSnap, listeners) {
@@ -231,7 +225,6 @@ const UiStore = (() => {
     openModal,
     closeModal,
     openProjectSetsPanel,
-    consumePendingPanelTab,
     useUiPrefs: () => useStoreSlice(() => uiPrefs, uiListeners),
     useActiveBadge: () => useStoreSlice(() => activeBadge, badgeListeners),
     useModalTarget: () => useStoreSlice(() => modalTarget, modalListeners),
@@ -240,7 +233,6 @@ const UiStore = (() => {
       badgeInFlight = null;
       badgeInFlightSid = '';
       modalTarget = null;
-      pendingPanelTab = '';
       uiListeners.clear();
       badgeListeners.clear();
       modalListeners.clear();

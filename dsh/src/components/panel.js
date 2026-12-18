@@ -51,9 +51,24 @@ function detectDshThemePayload(themeMode) {
     '--dsh-brand-primary': pick('--dsw-alias-brand-primary'),
   };
 
+  const bodyEl = document.body;
   let isLight = false;
-  const dataTheme = String(rootEl.getAttribute('data-theme') || rootEl.getAttribute('data-color-mode') || '').toLowerCase();
-  if (dataTheme.includes('light')) {
+  const colorScheme = String(rootEl.style?.colorScheme || cs.colorScheme || '').trim().toLowerCase();
+  const dataTheme = String(
+    rootEl.getAttribute('data-theme')
+    || rootEl.getAttribute('data-color-mode')
+    || bodyEl?.getAttribute('data-theme')
+    || '',
+  ).toLowerCase();
+  if (colorScheme === 'light') {
+    isLight = true;
+  } else if (colorScheme === 'dark') {
+    isLight = false;
+  } else if (bodyEl && bodyEl.hasAttribute('data-ds-dark-theme')) {
+    isLight = false;
+  } else if (rootEl.hasAttribute('data-ds-theme-source') && bodyEl && !bodyEl.hasAttribute('data-ds-dark-theme')) {
+    isLight = true;
+  } else if (dataTheme.includes('light')) {
     isLight = true;
   } else if (dataTheme.includes('dark')) {
     isLight = false;
@@ -106,6 +121,9 @@ function ProjectsPanel(props) {
   const storeDirsRef = useRef([]);
   const defaultMcpModeRef = useRef('brief');
   const iframeReadyRef = useRef(false);
+  const rpcSeqRef = useRef(0);
+  const latestInitSeqRef = useRef(0);
+  const bundleSeqRef = useRef(0);
 
   const syncThemeToIframe = useCallback(themeOverride => {
     const win = iframeRef.current?.contentWindow;
@@ -117,6 +135,7 @@ function ProjectsPanel(props) {
   }, []);
 
   const loadBundle = useCallback(async (wantedLang, wantedTheme, signal) => {
+    const seq = ++bundleSeqRef.current;
     setBundleErr('');
     try {
       const res = await readWebviewBundle({
@@ -124,7 +143,7 @@ function ProjectsPanel(props) {
         theme: wantedTheme || UiStore.getUi().panelTheme || 'dsh',
         signal,
       });
-      if (signal?.aborted) return;
+      if (signal?.aborted || seq !== bundleSeqRef.current) return;
       bundleLangRef.current = res.lang || wantedLang || 'ru';
       if (res.panelTheme) {
         UiStore.applyUiPrefs({ panelTheme: res.panelTheme });
@@ -132,13 +151,12 @@ function ProjectsPanel(props) {
       iframeReadyRef.current = false;
       setBundleHtml(res.html || '');
     } catch (err) {
-      if (signal?.aborted || err?.name === 'AbortError') return;
+      if (signal?.aborted || err?.name === 'AbortError' || seq !== bundleSeqRef.current) return;
       setBundleErr(err instanceof Error ? err.message : String(err));
     }
   }, [ctx]);
 
   useEffect(() => {
-    UiStore.consumePendingPanelTab();
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     void loadBundle(activeLangOf(ctx), UiStore.getUi().panelTheme, ctrl?.signal);
     return () => ctrl?.abort();
@@ -150,26 +168,47 @@ function ProjectsPanel(props) {
 
   useEffect(() => {
     if (typeof document === 'undefined' || typeof MutationObserver !== 'function') return undefined;
-    const obs = new MutationObserver(() => syncThemeToIframe());
+    let rafId = null;
+    const scheduleSync = () => {
+      if (rafId !== null) return;
+      if (typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          syncThemeToIframe();
+        });
+      } else {
+        syncThemeToIframe();
+      }
+    };
+    const obs = new MutationObserver(scheduleSync);
     obs.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['class', 'style', 'data-theme', 'data-color-mode'],
+      attributeFilter: ['class', 'style', 'data-theme', 'data-color-mode', 'data-ds-theme-source'],
     });
+    if (document.body) {
+      obs.observe(document.body, {
+        attributes: true,
+        attributeFilter: ['class', 'style', 'data-theme', 'data-ds-dark-theme'],
+      });
+    }
+    const offTheme = typeof ctx?.on === 'function' ? ctx.on('theme/change', scheduleSync) : undefined;
     let mql = null;
-    const onMedia = () => syncThemeToIframe();
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
       try {
         mql = window.matchMedia('(prefers-color-scheme: light)');
-        mql.addEventListener?.('change', onMedia);
+        mql.addEventListener?.('change', scheduleSync);
       } catch {}
     }
     return () => {
       obs.disconnect();
-      try { mql?.removeEventListener?.('change', onMedia); } catch {}
+      try { offTheme?.(); } catch {}
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+      try { mql?.removeEventListener?.('change', scheduleSync); } catch {}
     };
-  }, [syncThemeToIframe]);
+  }, [ctx, syncThemeToIframe]);
 
   const dispatchRpc = useCallback(async message => {
+    const reqSeq = ++rpcSeqRef.current;
     const res = await sendWebviewRpc({
       message,
       lang: bundleLangRef.current,
@@ -193,21 +232,28 @@ function ProjectsPanel(props) {
       customFoldersRef.current = next;
       writeStoredCustomFolders(next);
     }
-    if (res?.selectedProjectId !== undefined) {
+    const isStaleInit = reqSeq < latestInitSeqRef.current;
+    if (!isStaleInit && res?.selectedProjectId !== undefined) {
       selectedProjectIdRef.current = res.selectedProjectId;
     }
 
     const win = iframeRef.current?.contentWindow;
     for (const evPayload of res?.events ?? []) {
       if (evPayload?.command === 'init') {
+        if (reqSeq < latestInitSeqRef.current) continue;
+        latestInitSeqRef.current = reqSeq;
         iframeReadyRef.current = true;
         selectedProjectIdRef.current = evPayload.activeProjectId ?? '';
         activeProjectPathRef.current = evPayload.workspaceFolders?.[0]?.fsPath || '';
         liveSessionIdRef.current = evPayload.dshLiveSession?.sessionId || '';
-        storeDirsRef.current = (evPayload.connectedFolders?.globalPlugins || [])
-          .map(f => f?.path)
+        const connectedList = Array.isArray(evPayload.connectedFolders)
+          ? evPayload.connectedFolders
+          : (evPayload.connectedFolders?.globalPlugins || []);
+        storeDirsRef.current = connectedList
+          .filter(f => f && (f.category === 'plugins' || f.type === 'plugin' || f.kind === 'store'))
+          .map(f => f.path || f.physicalPath)
           .filter(Boolean);
-        defaultMcpModeRef.current = evPayload.dshDefaultMcpMode || 'brief';
+        defaultMcpModeRef.current = evPayload.dshStateInfo?.defaultMcpMode || evPayload.dshDefaultMcpMode || 'brief';
       }
       try {
         win?.postMessage({ __apmDshFromHost: true, payload: evPayload }, '*');
@@ -274,8 +320,12 @@ function ProjectsPanel(props) {
         return;
       }
 
+      if (cmd === 'ready') {
+        syncThemeToIframe();
+      }
+
       if (cmd === 'switchAntigravityProject') {
-        userPickedProjectRef.current = Boolean(msg.projectId);
+        userPickedProjectRef.current = true;
         selectedProjectIdRef.current = msg.projectId ?? '';
       } else if (cmd === 'chooseCustomWorkspaceFolder') {
         userPickedProjectRef.current = true;
@@ -310,8 +360,8 @@ function ProjectsPanel(props) {
       prevProject = nextProject;
       prevWorkspaces = nextWorkspaces;
       if (!iframeReadyRef.current) return;
-      if (!userPickedProjectRef.current && nextProject) {
-        selectedProjectIdRef.current = undefined;
+      if (!userPickedProjectRef.current) {
+        selectedProjectIdRef.current = nextProject ? undefined : '';
       }
       void dispatchRpc({ command: 'init' }).catch(() => {});
     };

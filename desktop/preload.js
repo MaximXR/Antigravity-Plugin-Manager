@@ -17,9 +17,3 @@ contextBridge.exposeInMainWorld('desktopApi', {
     }
   }
 });
-
-// Forward messages from backend to window.postMessage so that existing
-// window.addEventListener('message', ...) in webview/main.js works transparently
-ipcRenderer.on('from-backend', (_event, msg) => {
-  window.postMessage(msg, '*');
-});

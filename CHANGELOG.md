@@ -1,5 +1,37 @@
 # История изменений / Changelog
 
+## 1.2.28
+
+### Русский
+* **Трёхцелевой монорепозиторий, единое ядро (`shared-core`) и нативный плагин DeepSeek Harness (`@maximxr/dsh-project-sets`):**
+  - Внедрено общее кросс-платформенное ядро `services/shared-core/index.cjs` (`@local/ai-artifact-core`) с атомарным I/O, чтением манифестов бандлов (`plugin.json`, `.cursor-plugin/`, `.claude-plugin/`, `gemini-extension.json`), 3-уровневыми переключателями (`project -> global -> base`), хирургическим редактированием меток `SKILL.md` (`disable-model-invocation: true`, `user-invocable: false`) и ключами пула MCP (`mcpServerPoolKey`).
+  - Разработан и интегрирован в единый интерфейс `webview/` автономный zero-dependency плагин **`@maximxr/dsh-project-sets`** для **DeepSeek Harness (Cordis ESM)** с автоматической сборкой вендора (`dsh/build.mjs`), двойной темой оформления (`Авто DSH` по `--dsw-alias-*` токенам ↔ `Dark`), 8 встроенными локалями DSH (`zh`, `en`, `ja`, `es`, `fr`, `de`, `ru`, `pt`) и совместимостью с **DSH `v0.3.0-rc.1` / `v0.3.0-rc.2`** (включая сервисы `uiSession.sessionStatus`, `ThemePresenter`, `ToolsService.getAll` и `ToolStep.capture`).
+  - Реализован общий пул процессов **`SharedMcpPool`** (1 процесс ОС на сервер между вкладками с idle GC), кэш-стабильный **`AgentMcpRouter`** (режимы `Brief` / `Lazy` / `Eager` + диспетчер `call_mcp_tool` с защитой `request.tools` и `contents[0]` до `/compact`), мастер создания MCP-наборов **`CreateMcpModal`** и инспектор **`ChatToolsModal`** («Инструменты и MCP чата» — единая зелёная подсветка как для полного `Eager`, так и для хвоста `<system-reminder>`).
+* **Переключатель 3 сред в Desktop-приложении и инсталлятор DSH в 1 клик:**
+  - В Desktop-версии добавлена левая панель сред (`#env-sidebar-rail`): **Antigravity 2.0**, **IDE Antigravity** и **DeepSeek Harness (DSH)** (строгий Read-Only просмотр живого состояния DSH + установка/обновление плагина DSH в 1 клик из упакованных ресурсов).
+  - Внедрён единый резолвер путей `desktop/appPaths.js` для стабильного запуска упакованного `app.asar`, удалён устаревший классический fallback-код DSH.
+* **Единый диспетчер IPC (`hostController.js`), компактификация кода и архитектурный сторож (`arch_guard`):**
+  - Общие обработчики ~38 IPC-команд и единый Read-Only гейт сведены в `services/hostController.js`; дубли в `extension.js`, `desktop/main.js`, `dsh/host/webview-rpc.js`, `dshAdapter.js`, `dsh/host/catalog.js` и шаблонах карточек `webview/js/cards.js` / `pluginDetails.js` устранены, удалено 26 мёртвых CSS-селекторов в `webview/style.css` (`-2 400+` строк активного кода).
+  - Устранены расхождения парсеров и безопасности: атомарная запись JSON (`writeJsonAtomicSync`), запрет симлинков/обхода путей за границы хранилища (`isSubpathOf`), устранение XSS-векторов в шаблонах и фикс `build.bat all` (убраны `goto`-метки, вызывавшие сбой `cmd.exe` при `LF`).
+  - Добавлен автоматический тест-сторож `desktop/test/arch_guard.test.js` (SSOT IPC-роутинг, `0` мёртвых CSS-селекторов, бюджеты строк модулей и `AGENTS.md <= 140` строк, отсутствие UTF-8 BOM) и архив истории `docs/ARCHITECTURE_HISTORY.md`.
+* **SEO-оптимизация метаданных и брендинг (Marketplace & Discoverability):**
+  - Заголовок расширения (`displayName`) и H1 в `README.md` обновлены до **`Antigravity Skill & Plugin Manager`**, расширены `keywords` в `package.json`, обновлены двуязычные описания (`package.nls.json`, `package.nls.ru.json`) и таблица сравнения «Beyond Basic Skill Management».
+
+### English
+* **Three-Target Monorepo, Shared Core (`shared-core`), and Native DeepSeek Harness Plugin (`@maximxr/dsh-project-sets`):**
+  - Introduced unified cross-harness core `services/shared-core/index.cjs` (`@local/ai-artifact-core`) with atomic JSON/file persistence, multi-IDE bundle manifest parsing (`plugin.json`, `.cursor-plugin/`, `.claude-plugin/`, `gemini-extension.json`), 3-tier switch resolution (`project -> global -> base`), surgical `SKILL.md` frontmatter mark editing (`disable-model-invocation: true`, `user-invocable: false`), and `mcpServerPoolKey`.
+  - Built and integrated the standalone zero-dependency **`@maximxr/dsh-project-sets`** plugin for **DeepSeek Harness (Cordis ESM)** sharing the unified `webview/` UI via `dsh/build.mjs`, with a live **Dual Theme Switcher** (`Auto DSH` `--dsw-alias-*` tokens ↔ `Signature Dark`), all 8 DSH built-in locales (`zh`, `en`, `ja`, `es`, `fr`, `de`, `ru`, `pt`), and **DSH `v0.3.0-rc.1` / `v0.3.0-rc.2`** compatibility (`uiSession.sessionStatus`, `ThemePresenter`, `ToolsService.getAll`, `ToolStep.capture`).
+  - Implemented host-level **`SharedMcpPool`** (1 OS process per MCP server across chats with idle GC), cache-stable **`AgentMcpRouter`** (`Brief` / `Lazy` / `Eager` modes + `call_mcp_tool` dispatcher preserving `request.tools` & `contents[0]` KV cache until `/compact`), **`CreateMcpModal`**, and **`ChatToolsModal`** inspector.
+* **Desktop 3-Environment Switcher & 1-Click DSH Installer:**
+  - Added the left `#env-sidebar-rail` switcher in Desktop (**Antigravity 2.0**, **IDE Antigravity**, and **DeepSeek Harness** Read-Only live state view + 1-click DSH plugin installer).
+  - Added `desktop/appPaths.js` for clean packaged `app.asar` module resolution and removed the legacy classic DSH fallback panel.
+* **Unified IPC Dispatcher (`hostController.js`), Codebase Compaction & `arch_guard`:**
+  - Consolidated ~38 shared IPC commands and Read-Only gates into `services/hostController.js`, deduplicated `extension.js`, `desktop/main.js`, `dsh/host/webview-rpc.js`, `dshAdapter.js`, `dsh/host/catalog.js`, and `webview/js/cards.js` / `pluginDetails.js`, and pruned 26 orphaned CSS selectors (`-2,400+` active source lines).
+  - Hardened atomic JSON persistence, path boundary checks (`isSubpathOf`), XSS escaping, and `build.bat all` reliability (`cmd.exe` `LF` label fix).
+  - Added `desktop/test/arch_guard.test.js` enforcing SSOT IPC routing, 0 unused CSS selectors, module line budgets (`AGENTS.md <= 140`), and 0 UTF-8 BOM.
+* **SEO Metadata & Marketplace Discoverability:**
+  - Aligned extension `displayName` and `README.md` H1 to **`Antigravity Skill & Plugin Manager`**, expanded Open VSX `keywords`, refined `package.nls.json` / `package.nls.ru.json`, and added the "Beyond Basic Skill Management" matrix.
+
 ## 1.2.27
 
 ### Русский

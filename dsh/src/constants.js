@@ -51,6 +51,28 @@ function service(ctx, name) {
   }
 }
 
+/**
+ * Resolve `uiSession.sessionStatus` safely across DSH v0.3.0-rc.2+ (where
+ * `@deepseek-ai/dsh-client-ui-session-status` registers a dotted Cordis service
+ * `'uiSession.sessionStatus'`, so raw `uiSession.sessionStatus` property access
+ * throws `cannot get property "uiSession.sessionStatus" without inject`) and
+ * DSH v0.2.x / v0.3.0-rc.1 (where `sessionStatus` lived on `uiSession`).
+ */
+const psxSessionStatusStoreRef = { current: null };
+
+function sessionStatusOf(ctx) {
+  if (psxSessionStatusStoreRef.current !== null) return psxSessionStatusStoreRef.current;
+  const direct = service(ctx, 'uiSession.sessionStatus');
+  if (direct !== undefined) return direct;
+  const uiSession = service(ctx, 'uiSession');
+  if (!uiSession) return undefined;
+  try {
+    return uiSession.sessionStatus;
+  } catch {
+    return undefined;
+  }
+}
+
 function activeLangOf(ctx) {
   try {
     const raw = String(service(ctx, 'locale')?.getSnapshot?.()?.locale ?? 'ru').toLowerCase();
@@ -98,13 +120,6 @@ function sessionTitleOf(ctx, sessionId, fallbackTitle = '') {
     if (typeof t === 'string' && t.trim()) return t.trim();
   } catch {}
   return String(fallbackTitle ?? '').trim();
-}
-
-function formatSessionOptionLabel(ctx, sessionId, fallbackTitle = '') {
-  const title = sessionTitleOf(ctx, sessionId, fallbackTitle);
-  const shortId = shortSessionId(sessionId);
-  if (title) return shortId ? `${title} (${shortId})` : title;
-  return shortId ? `Новый чат без названия (${shortId})` : String(sessionId ?? '');
 }
 
 function projectPathForSession(ctx, sessionId) {
@@ -175,15 +190,7 @@ const ICON_CHEVRON_RIGHT = h('svg', {
 }, h('path', { d: 'M6 3.5 10.5 8 6 12.5' }));
 
 function currentProjectPath(ctx) {
-  const sessionId = currentSessionId(ctx);
-  if (sessionId === undefined) return '';
-  try {
-    const items = service(ctx, 'workspaces')?.list?.getSnapshot?.()?.items ?? [];
-    const workspace = items.find(item => (item?.sessionIds ?? []).includes(sessionId));
-    return typeof workspace?.path === 'string' ? workspace.path : '';
-  } catch {
-    return '';
-  }
+  return projectPathForSession(ctx, currentSessionId(ctx));
 }
 
 function normalizePathCompare(val) {

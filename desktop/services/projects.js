@@ -7,6 +7,8 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const appPaths = require('../appPaths');
+const sharedArtifactCore = appPaths.requireSharedCore();
 
 const CUSTOM_FOLDERS_FILE = path.join(os.homedir(), '.gemini', 'antigravity_desktop_custom_folders.json');
 
@@ -57,7 +59,7 @@ function getCustomFolders() {
         }
         if (dirty) {
           try {
-            fs.writeFileSync(CUSTOM_FOLDERS_FILE, JSON.stringify(validFolders, null, 2), 'utf8');
+            sharedArtifactCore.writeJsonAtomicSync(CUSTOM_FOLDERS_FILE, validFolders);
           } catch (_) {}
         }
         return validFolders.map((norm) => {
@@ -107,8 +109,7 @@ function addCustomFolder(folderPath) {
     const lower = absPath.toLowerCase();
     if (!existing.some((p) => p.toLowerCase() === lower)) {
       existing.push(absPath);
-      fs.mkdirSync(path.dirname(CUSTOM_FOLDERS_FILE), { recursive: true });
-      fs.writeFileSync(CUSTOM_FOLDERS_FILE, JSON.stringify(existing, null, 2), 'utf8');
+      sharedArtifactCore.writeJsonAtomicSync(CUSTOM_FOLDERS_FILE, existing);
     }
   } catch (_) {}
   return getCustomFolders();
@@ -131,7 +132,7 @@ function removeCustomFolder(folderPath) {
           if (!pTrim || pTrim === '.' || pTrim === '..' || !path.isAbsolute(pTrim)) return false;
           return path.resolve(pTrim).toLowerCase() !== norm;
         });
-        fs.writeFileSync(CUSTOM_FOLDERS_FILE, JSON.stringify(existing, null, 2), 'utf8');
+        sharedArtifactCore.writeJsonAtomicSync(CUSTOM_FOLDERS_FILE, existing);
       }
     }
   } catch (_) {}
@@ -265,7 +266,7 @@ function setAntigravityActiveProject(projectId) {
       appStorage = JSON.parse(fs.readFileSync(appStorageFile, 'utf8'));
     }
     appStorage['new-convo-last-selected-project'] = projectId;
-    fs.writeFileSync(appStorageFile, JSON.stringify(appStorage, null, 2), 'utf8');
+    sharedArtifactCore.writeJsonAtomicSync(appStorageFile, appStorage);
     return true;
   } catch (e) {
     return false;
@@ -297,18 +298,30 @@ function watchAntigravityProjects(onChangeCallback) {
   if (fs.existsSync(projectsDir)) {
     try {
       const w = fs.watch(projectsDir, { recursive: false }, trigger);
+      w.on('error', () => {});
       watchers.push(w);
     } catch (_) {}
   }
-  if (fs.existsSync(appStorageFile)) {
+  const appStorageDir = path.dirname(appStorageFile);
+  const appStorageBase = path.basename(appStorageFile).toLowerCase();
+  if (fs.existsSync(appStorageDir)) {
     try {
-      const w = fs.watch(appStorageFile, trigger);
+      const w = fs.watch(appStorageDir, { recursive: false }, (_eventType, filename) => {
+        if (!filename || String(filename).toLowerCase() === appStorageBase) {
+          trigger();
+        }
+      });
+      w.on('error', () => {});
       watchers.push(w);
     } catch (_) {}
   }
 
   return {
     dispose: () => {
+      if (debounceTimer) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
       for (const w of watchers) {
         try { w.close(); } catch (_) {}
       }

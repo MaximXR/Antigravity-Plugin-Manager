@@ -135,7 +135,12 @@ function parseQuickMcpJson(rawText) {
     url,
     headersText: formatKvLines(srvObj.headers, ': '),
     command,
-    argsText: Array.isArray(srvObj.args) ? srvObj.args.map(String).join('\n') : String(srvObj.args ?? ''),
+    argsText: Array.isArray(srvObj.args)
+      ? srvObj.args.map(a => {
+          const s = String(a);
+          return /[\s"']/.test(s) ? JSON.stringify(s) : s;
+        }).join('\n')
+      : String(srvObj.args ?? ''),
     envText: formatKvLines(srvObj.env, '='),
     cwd: String(srvObj.cwd ?? ''),
     mode,

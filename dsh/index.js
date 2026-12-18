@@ -22,7 +22,7 @@ import { configPath, positive, stringList } from './host/util.js';
 export const name = 'project-sets';
 export const inject = ['agents'];
 
-const DEFAULT_STORE_DIRS = ['E:\\AI\\plugins-corp', 'E:\\AI\\plugins', 'E:\\AI\\plugins-external'];
+const DEFAULT_STORE_DIRS = [];
 const DEFAULT_MANIFEST = join('.dsh', 'sets.json');
 
 export function apply(ctx, config = {}) {

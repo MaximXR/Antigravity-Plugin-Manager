@@ -120,7 +120,9 @@ async function run() {
     { tier: '1', file: 'app_update.test.js' },
     { tier: '1', file: 'connected_folders_and_storage.test.js' },
     { tier: '1', file: 'state_sync_and_paths.test.js' },
-    { tier: '1', file: 'multi_env_and_shared_core.test.js' }
+    { tier: '1', file: 'multi_env_and_shared_core.test.js' },
+    { tier: '1', file: 'asar_packaging.test.js' },
+    { tier: '1', file: 'arch_guard.test.js' }
   ];
 
   const targetFiles = suiteFiles.filter((s) => {
@@ -283,7 +285,7 @@ async function run() {
     }
   }
 
-  process.exit(results.failed > 0 ? 1 : 0);
+  process.exit(results.failed > 0 || results.totalTests === 0 ? 1 : 0);
 }
 
 if (require.main === module) {

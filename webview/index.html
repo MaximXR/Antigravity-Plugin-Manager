@@ -6,11 +6,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <style>
     html, body {
-      background-color: var(--app-bg, var(--vscode-editor-background, #1e1e2e));
+      background-color: var(--app-bg, #1e1e2e);
       color: var(--text-main, #f8fafc);
     }
   </style>
-  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
   <!-- INJECT_STYLE -->
 </head>
 <body>
@@ -236,7 +235,7 @@
             <span style="font-size: 12px; color: #fbbf24;">⚡</span>
             <span>{{softApplyBtn}}</span>
           </button>
-          <button class="btn btn-secondary" style="padding: 4px 8px; font-size: 11px; height: 26px; display: inline-flex; align-items: center; justify-content: center; gap: 4px;" id="btn-refresh" title="{{refreshBtn}}" onclick="triggerRefresh(this)">
+          <button class="btn btn-secondary" style="padding: 4px 8px; font-size: 11px; height: 26px; display: inline-flex; align-items: center; justify-content: center; gap: 4px;" id="btn-refresh" title="{{refreshBtn}}">
             <svg class="refresh-spin-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M23 4v6h-6"></path>
               <path d="M1 20v-6h6"></path>
@@ -244,13 +243,10 @@
             </svg>
             <span>{{refreshBtn}}</span>
           </button>
-          <button class="btn btn-secondary" style="padding: 4px 8px; font-size: 11px; height: 26px; display: inline-flex; align-items: center; justify-content: center; gap: 4px;" id="btn-check-updates" title="{{checkUpdates}}" onclick="triggerCheckUpdates(this)">
+          <button class="btn btn-secondary" style="padding: 4px 8px; font-size: 11px; height: 26px; display: inline-flex; align-items: center; justify-content: center; gap: 4px;" id="btn-check-updates" title="{{checkUpdates}}">
             <span class="update-icon" style="font-size: 11px;">🚀</span>
             <span id="btn-check-updates-text">{{checkUpdates}}</span>
             <span class="update-count-badge" id="update-count-badge" style="display: none; background: #3b82f6; color: white; font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 10px; margin-left: 2px;"></span>
-          </button>
-          <button class="btn btn-secondary" id="btn-detail-refresh" style="display: none;" onclick="triggerRefresh(this)">
-            <span>{{refreshBtn}}</span>
           </button>
           <button class="btn" id="btn-open-create-modal" style="padding: 5px 10px; font-size: 11px; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; height: 26px;">
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
@@ -359,7 +355,7 @@
               <span id="workspace-scope-title-label">{{storageScopeWorkspace}}</span>
               <span id="workspace-scope-path" class="workspace-scope-path" style="display: none;" title="{{clickToOpenFolder}}" onclick="openProjectRootFolder()"></span>
               <select id="workspace-selector-select" class="workspace-scope-select" style="display: none;"></select>
-              <span class="tab-help-icon" id="workspace-scope-help" style="cursor: help; display: none;" title="В мульти-проектах Antigravity IDE по умолчанию считывает контекст из первой (верхней) основной папки.">?</span>
+              <span class="tab-help-icon" id="workspace-scope-help" style="cursor: help; display: none;" title="{{workspaceMultiRootTooltipEsc}}">?</span>
             </div>
             <div class="config-scope-actions">
               <div class="connect-dropdown-wrapper">
@@ -422,7 +418,7 @@
             </div>
           </div>
           <div id="workspace-multi-hint" class="workspace-multi-hint" style="display: none;">
-            💡 Antigravity IDE по умолчанию использует первую (верхнюю) папку как основную. Настройки будут применены к выбранному проекту.
+            💡 {{workspaceSelectorHint}}
           </div>
         </div>
         </div>
@@ -454,19 +450,6 @@
           <span class="stat-value" id="val-hooks">0</span>
           <span class="stat-label">{{statHooks}}</span>
         </div>
-      </div>
-
-      <!-- Conflicts Section -->
-      <div id="conflict-section" style="display: none;" class="glass-card">
-        <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 10px; border-bottom: 1px solid rgba(239, 68, 68, 0.2); padding-bottom: 6px;">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2">
-            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-            <line x1="12" y1="9" x2="12" y2="13"></line>
-            <line x1="12" y1="17" x2="12.01" y2="17"></line>
-          </svg>
-          <span style="font-size: 12px; font-weight: 700; color: #f87171;">{{conflictTitle}}</span>
-        </div>
-        <div id="conflict-list" style="display: flex; flex-direction: column; gap: 10px;"></div>
       </div>
     </div>
 
@@ -766,9 +749,12 @@
     </div>
     
     <!-- Create Resource Modal -->
-    <div id="create-modal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.6); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); z-index: 1000; align-items: center; justify-content: center; padding: 16px;">
-      <div class="glass-card" style="width: 100%; max-width: 440px; display: flex; flex-direction: column; gap: 14px; background: rgba(30, 30, 46, 0.85); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);">
-        <h3 style="margin: 0; font-size: 15px; font-weight: 600; color: #f1f5f9; border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding-bottom: 8px;">{{modalCreateTitle}}</h3>
+    <div id="create-modal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.6); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); z-index: 2000; align-items: center; justify-content: center; padding: 16px;">
+      <div class="glass-card modal-content" style="width: 100%; max-width: 440px; display: flex; flex-direction: column; gap: 14px; background: var(--bg-surface, #1e1e2e); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);">
+        <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding-bottom: 8px;">
+          <h3 style="margin: 0; font-size: 15px; font-weight: 600; color: #f1f5f9;">{{modalCreateTitle}}</h3>
+          <button class="btn btn-secondary" style="padding: 2px 8px; font-size: 12px; height: 24px;" onclick="closeCreateModal()">✕</button>
+        </div>
         
         <div style="display: flex; flex-direction: column; gap: 4px;">
           <label class="storage-title">{{labelCategory}}</label>
@@ -860,8 +846,8 @@
 
 
     <!-- AI Live Context Modal -->
-    <div id="live-context-modal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); z-index: 1000; align-items: center; justify-content: center; padding: 16px;">
-      <div style="background: var(--bg-surface); border: 1px solid var(--border-glass); border-radius: 12px; width: 100%; max-width: 520px; max-height: 85vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 40px rgba(0,0,0,0.5);">
+    <div id="live-context-modal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); z-index: 2000; align-items: center; justify-content: center; padding: 16px;">
+      <div class="modal-content" style="background: var(--bg-surface); border: 1px solid var(--border-glass); border-radius: 12px; width: 100%; max-width: 520px; max-height: 85vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 40px rgba(0,0,0,0.5);">
         <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--border-glass);">
           <div style="display: flex; align-items: center; gap: 8px;">
             <span style="font-size: 16px;">🧠</span>
@@ -890,8 +876,8 @@
     </div>
 
     <!-- Plugin Update Modal -->
-    <div id="plugin-update-modal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); z-index: 1000; align-items: center; justify-content: center; padding: 16px;">
-      <div style="background: var(--bg-surface); border: 1px solid var(--border-glass); border-radius: 12px; width: 100%; max-width: 480px; max-height: 85vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 40px rgba(0,0,0,0.5);">
+    <div id="plugin-update-modal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); z-index: 2000; align-items: center; justify-content: center; padding: 16px;">
+      <div class="modal-content" style="background: var(--bg-surface); border: 1px solid var(--border-glass); border-radius: 12px; width: 100%; max-width: 480px; max-height: 85vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 40px rgba(0,0,0,0.5);">
         <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--border-glass);">
           <div style="display: flex; align-items: center; gap: 8px;">
             <span style="font-size: 16px;">🚀</span>
@@ -906,15 +892,15 @@
           <!-- Dynamically populated by JS: versions diff, repo info, update method, progress log -->
         </div>
         <div style="display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border-glass); background: rgba(0,0,0,0.15);">
-          <button class="btn btn-secondary" id="btn-cancel-update" onclick="closePluginUpdateModal()">{{btnCancel}}</button>
-          <button class="btn" id="btn-confirm-update" style="background: #2563eb; color: white;" onclick="executePluginUpdate()">{{updateNow}}</button>
+          <button class="btn btn-secondary" id="btn-cancel-update">{{btnCancel}}</button>
+          <button class="btn" id="btn-confirm-update" style="background: #2563eb; color: white;">{{updateNow}}</button>
         </div>
       </div>
     </div>
 
     <!-- Move Resource Modal -->
-    <div id="move-modal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); z-index: 1000; align-items: center; justify-content: center; padding: 16px;">
-      <div style="background: var(--bg-surface); border: 1px solid var(--border-glass); border-radius: 12px; width: 100%; max-width: 520px; max-height: 85vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 40px rgba(0,0,0,0.5);">
+    <div id="move-modal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); z-index: 2000; align-items: center; justify-content: center; padding: 16px;">
+      <div class="modal-content" style="background: var(--bg-surface); border: 1px solid var(--border-glass); border-radius: 12px; width: 100%; max-width: 520px; max-height: 85vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 40px rgba(0,0,0,0.5);">
         <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--border-glass);">
           <div style="display: flex; align-items: center; gap: 8px;">
             <span style="font-size: 16px;">📦</span>
@@ -942,7 +928,7 @@
               <span>📂 {{moveCustomFolderLabel}}</span>
             </label>
             <div style="display: flex; gap: 6px; align-items: center;">
-              <input type="text" id="move-custom-path-input" class="search-input" placeholder="C:\path\to\folder" style="font-size: 11px; flex: 1;" oninput="onMoveCustomPathInput()">
+              <input type="text" id="move-custom-path-input" class="modal-form-input" placeholder="C:\path\to\folder" style="font-size: 11px; flex: 1;" oninput="onMoveCustomPathInput()">
               <button class="btn btn-secondary" style="padding: 4px 10px; font-size: 11px; white-space: nowrap; height: 28px;" onclick="requestBrowseCustomFolder()">{{moveBrowseFolder}}</button>
             </div>
           </div>
@@ -964,9 +950,48 @@
       </div>
     </div>
 
+    <!-- Delete Confirmation Modal -->
+    <div id="delete-confirm-modal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); z-index: 2000; align-items: center; justify-content: center; padding: 16px;">
+      <div class="modal-content" style="background: var(--bg-surface, #1e1e2e); border: 1px solid rgba(239, 68, 68, 0.35); border-radius: 12px; width: 100%; max-width: 460px; max-height: 85vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 40px rgba(0,0,0,0.55);">
+        <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--border-glass);">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span style="font-size: 16px;">🗑️</span>
+            <div>
+              <h3 style="margin: 0; font-size: 14px; font-weight: 600; color: #f87171;" id="delete-confirm-title">{{deleteBtn}}</h3>
+              <p style="margin: 0; font-size: 11px; color: var(--text-muted);" id="delete-confirm-subtitle"></p>
+            </div>
+          </div>
+          <button class="btn btn-secondary" style="padding: 2px 8px; font-size: 12px; height: 24px;" onclick="closeDeleteConfirmModal()">✕</button>
+        </div>
+        <div id="delete-confirm-body" style="padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; font-size: 12px;">
+          <div id="delete-confirm-message" style="color: var(--text-main, #e2e8f0); line-height: 1.45;"></div>
+          <div id="delete-confirm-path-box" style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 8px 10px; font-size: 11px; font-family: monospace; word-break: break-all; color: var(--text-muted);"></div>
+          <div id="delete-confirm-nested-options" style="display: none; flex-direction: column; gap: 6px; background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.25); border-radius: 8px; padding: 10px;">
+            <div style="font-size: 11px; font-weight: 600; color: #fbbf24;" id="delete-confirm-nested-title"></div>
+            <label style="display: flex; align-items: center; gap: 6px; font-size: 11px; cursor: pointer;">
+              <input type="radio" name="delete-nested-skills-mode" value="delete_all" checked>
+              <span id="delete-opt-all-label"></span>
+            </label>
+            <label style="display: flex; align-items: center; gap: 6px; font-size: 11px; cursor: pointer;">
+              <input type="radio" name="delete-nested-skills-mode" value="global">
+              <span id="delete-opt-global-label"></span>
+            </label>
+            <label id="delete-opt-workspace-row" style="display: none; align-items: center; gap: 6px; font-size: 11px; cursor: pointer;">
+              <input type="radio" name="delete-nested-skills-mode" value="workspace">
+              <span id="delete-opt-workspace-label"></span>
+            </label>
+          </div>
+        </div>
+        <div style="display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border-glass); background: rgba(0,0,0,0.15);">
+          <button class="btn btn-secondary" onclick="closeDeleteConfirmModal()">{{btnCancel}}</button>
+          <button class="btn" id="btn-confirm-delete-action" style="background: #dc2626; color: #ffffff;" onclick="confirmDeleteModalAction()">{{deleteBtn}}</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Desktop Application Update Details Modal -->
-    <div id="app-update-modal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); z-index: 1000; align-items: center; justify-content: center; padding: 16px;">
-      <div style="background: var(--bg-surface); border: 1px solid var(--border-glass); border-radius: 12px; width: 100%; max-width: 540px; max-height: 85vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 40px rgba(0,0,0,0.5);">
+    <div id="app-update-modal" style="display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); z-index: 2000; align-items: center; justify-content: center; padding: 16px;">
+      <div class="modal-content" style="background: var(--bg-surface); border: 1px solid var(--border-glass); border-radius: 12px; width: 100%; max-width: 540px; max-height: 85vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 40px rgba(0,0,0,0.5);">
         <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--border-glass);">
           <div style="display: flex; align-items: center; gap: 8px;">
             <span style="font-size: 18px;">🚀</span>

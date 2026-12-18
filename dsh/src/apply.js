@@ -63,27 +63,27 @@ function apply(ctx) {
   }
 
   // 3. Lazy Chat Tools Modal (`shell.overlay`, returns null when closed)
+  let overlayDisposeFallback = null;
   const registerOverlayModal = () => {
-    let registeredDirect = false;
-    if (typeof ctx?.slots?.register === 'function') {
-      try {
-        ctx.slots.register(
-          { name: 'shell.overlay', id: 'project-sets-chat-tools-modal', order: 745 },
-          () => h(ChatToolsModal, { ctx }),
-        );
-        registeredDirect = true;
-      } catch (err) {
-        if (typeof ctx?.slots?.inject !== 'function') logWarn('shell.overlay register', err);
-      }
-    }
-    if (!registeredDirect && typeof ctx?.slots?.inject === 'function') {
+    if (typeof ctx?.slots?.inject === 'function') {
       try {
         ctx.slots.inject('shell.overlay', () => ctx.slots.register(
           { name: 'shell.overlay', id: 'project-sets-chat-tools-modal', order: 745 },
           () => h(ChatToolsModal, { ctx }),
         ));
+        return;
       } catch (err) {
-        logWarn('shell.overlay inject', err);
+        if (typeof ctx?.slots?.register !== 'function') logWarn('shell.overlay inject', err);
+      }
+    }
+    if (typeof ctx?.slots?.register === 'function') {
+      try {
+        overlayDisposeFallback = ctx.slots.register(
+          { name: 'shell.overlay', id: 'project-sets-chat-tools-modal', order: 745 },
+          () => h(ChatToolsModal, { ctx }),
+        );
+      } catch (err) {
+        logWarn('shell.overlay register', err);
       }
     }
   };
@@ -193,30 +193,62 @@ function apply(ctx) {
   }
 
   // 6. Native SSOT subscription (`uiSession.sessionStatus`) to refresh the active chat badge
-  // right after a turn/compaction finishes (0 polling, 0 DOM scanning)
-  const statusStore = service(ctx, 'uiSession')?.sessionStatus;
-  let unsubStatus = null;
-  if (typeof statusStore?.subscribe === 'function') {
-    let wasRunningSid = '';
+  // right after a turn/compaction finishes (0 polling, 0 DOM scanning).
+  // Supports both DSH v0.3.0-rc.2+ (`@deepseek-ai/dsh-client-ui-session-status` dotted service)
+  // and legacy `uiSession.sessionStatus` field without triggering uninjected Cordis Proxy traps.
+  let statusAttached = false;
+  let unsubStatusFallback = null;
+  const registerSessionStatusOn = (scopeCtx, statusStore) => {
+    if (!statusStore || typeof statusStore.subscribe !== 'function' || statusAttached) return false;
     try {
-      unsubStatus = statusStore.subscribe(() => {
-        try {
-          if (!UiStore.getUi().showLiveIndicators) return;
-          const sid = UiStore.getActiveBadge()?.sessionId || currentSessionId(ctx) || '';
-          if (!sid) return;
-          const snap = statusStore.getSnapshot?.();
-          const entry = snap instanceof Map ? snap.get(sid) : undefined;
-          const running = Boolean(entry?.running);
-          if (running) {
-            wasRunningSid = sid;
-          } else if (wasRunningSid === sid) {
-            wasRunningSid = '';
-            UiStore.refreshActiveBadge(sid);
+      const mount = () => {
+        psxSessionStatusStoreRef.current = statusStore;
+        let wasRunningSid = '';
+        const unsub = statusStore.subscribe(() => {
+          try {
+            if (!UiStore.getUi().showLiveIndicators) return;
+            const sid = currentSessionId(ctx) || UiStore.getActiveBadge()?.sessionId || '';
+            if (!sid) return;
+            const snap = statusStore.getSnapshot?.();
+            const entry = snap instanceof Map ? snap.get(sid) : undefined;
+            const running = Boolean(entry?.running);
+            if (running) {
+              wasRunningSid = sid;
+            } else if (wasRunningSid === sid) {
+              wasRunningSid = '';
+              UiStore.refreshActiveBadge(sid);
+            }
+          } catch {}
+        });
+        statusAttached = true;
+        return () => {
+          statusAttached = false;
+          if (psxSessionStatusStoreRef.current === statusStore) {
+            psxSessionStatusStoreRef.current = null;
           }
-        } catch {}
-      });
+          try { unsub?.(); } catch {}
+        };
+      };
+      if (typeof scopeCtx?.effect === 'function') {
+        scopeCtx.effect(mount, 'project-sets: uiSession.sessionStatus');
+      } else {
+        unsubStatusFallback = mount();
+      }
+      return true;
     } catch (err) {
       logWarn('uiSession.sessionStatus.subscribe', err);
+      return false;
+    }
+  };
+
+  if (!registerSessionStatusOn(ctx, sessionStatusOf(ctx)) && typeof ctx?.inject === 'function') {
+    try {
+      ctx.inject(['uiSession.sessionStatus'], scope => {
+        const store = sessionStatusOf(scope);
+        if (store) registerSessionStatusOn(scope, store);
+      });
+    } catch (err) {
+      logWarn('ctx.inject(uiSession.sessionStatus)', err);
     }
   }
 
@@ -231,13 +263,19 @@ function apply(ctx) {
 
   if (typeof ctx?.effect === 'function') {
     ctx.effect(() => () => {
-      if (typeof unsubStatus === 'function') {
-        try { unsubStatus(); } catch {}
+      if (typeof overlayDisposeFallback === 'function') {
+        try { overlayDisposeFallback(); } catch {}
+        overlayDisposeFallback = null;
+      }
+      if (typeof unsubStatusFallback === 'function') {
+        try { unsubStatusFallback(); } catch {}
+        unsubStatusFallback = null;
       }
       if (onStorage && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         try { window.removeEventListener('storage', onStorage); } catch {}
       }
       psxContextMenuAttachedRef.current = false;
+      psxSessionStatusStoreRef.current = null;
       UiStore.reset();
     }, 'project-sets: client ui lifecycle');
   }

@@ -1,6 +1,6 @@
 # Плагины проекта / Project Plugins (`@maximxr/dsh-project-sets`)
 
-[Русский](#русский) | [English](#english)
+[Русский](#русский) | [English](#english) | [中文](#中文)
 
 ---
 
@@ -46,3 +46,31 @@ A zero-dependency standalone plugin for **DeepSeek Harness (DSH)** powered by th
 - **Cache-Stable MCP Router (`Brief`, `Lazy`, `Eager`):** Locks `request.tools` and `contents[0]` after the first turn so mid-chat MCP/rule toggles route through tail `<system-reminder>` + `call_mcp_tool` until `/compact`.
 - **Host-Level `SharedMcpPool`:** Spawns at most 1 subprocess per unique MCP server across all open sessions with lazy pre-step startup and idle GC.
 - **100% Standalone Packaging (`vendor/`):** `node build.mjs` (and `prepack`) vendors the shared CommonJS core and `webview/` assets directly into `./vendor/`, producing a self-contained npm tarball with zero external dependencies or filesystem junctions.
+
+---
+
+## 中文
+
+**`@maximxr/dsh-project-sets`** 是来自 **AI Skill & Plugin Manager** 生态系统的 **DeepSeek Harness (DSH)** 独立零依赖插件。它可以按项目隔离规则（Rules）、技能（`SKILL.md`）与共享 MCP 服务器，直接在 DSH 侧栏面板中提供完整的可视化管理界面，并在对话中途开关工具时保护 **95–99% 的大模型提示词前缀 KV 缓存**。
+
+### 核心特性
+
+1. **DSH 内置完整管理界面与双主题切换：**
+   - 完整呈现插件、技能、规则与 MCP 卡片，支持 3 层开关（项目 `.dsh/sets.json -> 全局 -> 默认`）、行内元数据编辑、创建/删除/移动弹窗、系统文件与文件夹一键打开以及 GitHub 链接。
+   - **实时双主题切换（`🎨 自动 DSH 主题` ↔ `🎨 Dark`）：** 自动同步 DSH 的 `--dsw-alias-*` 明暗设计令牌，或一键切换为经典暗色界面。
+2. **缓存稳定的 MCP 路由器（`Brief` / `Lazy` / `Eager`）：**
+   - 首轮请求后冻结 `request.tools` 与 `contents[0]`：对话中途开关插件或工具仅通过尾部 `<system-reminder>` + `call_mcp_tool` 调度，不触发前缀缓存失效，直到 `/compact`（或长时间闲置重建）。
+   - **Brief（默认）** 通过精简摘要节省 **60–85%** 工具定义 Token；**Lazy** 按需查询完整 Schema；**Eager** 直接注入 `request.tools`。
+3. **宿主级共享进程池 `SharedMcpPool` 与 `⚡ 聊天工具` 检查器：**
+   - 所有打开的 DSH 标签页对同一 MCP 服务器最多只启动 1 个系统进程，按需延迟启动并在闲置后自动回收。
+   - **「聊天工具与 MCP」检查弹窗**（可从对话顶部栏、模型选择菜单、侧栏会话右键菜单或插件面板打开）精确展示字节与 `~tokens` 占用。
+4. **跨平台 `SKILL.md` 标记开关：**
+   - 在 YAML Frontmatter 中精确切换 `disable-model-invocation: true` 与 `user-invocable: false`，不破坏正文内容。
+
+### 独立安装与构建
+
+本插件不依赖外部运行库（执行 `node build.mjs` / `prepack` 时会自动将共享核心与 `webview/` 打包进 `./vendor/`）：
+
+1. 通过 DSH 插件市场、`npm install @maximxr/dsh-project-sets` 或 GitHub Releases 中的 `.tgz` 安装包安装到您的 DSH 环境（`%DSH_HOME%/profiles/web`）。
+2. 启用 **`@maximxr/dsh-project-sets`** 插件并在左侧边栏打开管理面板。
+3. 关联您的插件库和 `SKILL.md` 技能目录即可开始使用。

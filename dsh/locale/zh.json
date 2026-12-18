@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "项目插件与技能集 (AI Plugin Manager)",
+    "description": "统一的插件、技能、规则与共享 Host MCP 池管理器（支持不重置前缀缓存的 Lazy/Brief/Eager 模式与聊天工具上下文检查器）。"
+  }
+}

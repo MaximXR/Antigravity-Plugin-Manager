@@ -8,13 +8,35 @@
  *      (`boolean`, `1`/`0`, `"true"`/`"yes"`/`"on"`/`"1"`, `"false"`/`"no"`/`"off"`/`"0"`).
  *   4. Предупреждение о дублях имён скиллов между наборами и папками навыков.
  */
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SKILL_NAME_PATTERN, parseFrontmatter } from './host/skills.js';
 
-const SET_STORES = ['E:\\AI\\plugins', 'E:\\AI\\plugins-corp', 'E:\\AI\\plugins-external'];
-const BARE_SKILL_STORES = ['E:\\AI\\skills'];
+let SET_STORES = ['E:\\AI\\plugins', 'E:\\AI\\plugins-corp', 'E:\\AI\\plugins-external'];
+let BARE_SKILL_STORES = ['E:\\AI\\skills'];
+let tempFallbackRoot = null;
+
+if (![...SET_STORES, ...BARE_SKILL_STORES].some((dir) => existsSync(dir))) {
+  tempFallbackRoot = mkdtempSync(join(tmpdir(), 'dsh-verify-skills-'));
+  const demoStore = join(tempFallbackRoot, 'plugins');
+  const demoSkills = join(tempFallbackRoot, 'skills');
+  mkdirSync(join(demoStore, 'demo-set', 'skills', 'demo-skill'), { recursive: true });
+  writeFileSync(
+    join(demoStore, 'demo-set', 'skills', 'demo-skill', 'SKILL.md'),
+    ['---', 'name: demo-skill', 'description: Synthetic fixture skill', '---', '', 'Body.'].join('\n'),
+    'utf8'
+  );
+  mkdirSync(join(demoSkills, 'ai-architect'), { recursive: true });
+  writeFileSync(
+    join(demoSkills, 'ai-architect', 'SKILL.md'),
+    ['---', 'name: ai-architect', 'description: Synthetic standalone skill', 'disable-model-invocation: true', '---', '', 'Body.'].join('\n'),
+    'utf8'
+  );
+  SET_STORES = [demoStore];
+  BARE_SKILL_STORES = [demoSkills];
+}
 const LEGACY_KEYS = ['disableModelInvocation', 'modelInvocable', 'userInvocable'];
 
 let parseYaml;
@@ -161,5 +183,8 @@ if (duplicates.length > 0) {
   for (const [name, list] of duplicates) {
     console.log(`  ⚠ "${name}" встречается в: ${list.join(', ')}`);
   }
+}
+if (tempFallbackRoot) {
+  rmSync(tempFallbackRoot, { recursive: true, force: true });
 }
 process.exit(problems.length === 0 ? 0 : 1);

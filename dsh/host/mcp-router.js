@@ -123,7 +123,12 @@ function createHeldDisabledToolDefinition(snapshot) {
   };
 }
 
+function execSignalOf(exec) {
+  return exec?.signal ?? exec?.abort?.signal;
+}
+
 function createDeferredNativeProxyDefinition(router, snapshot) {
+  const projections = new WeakMap();
   return {
     name: snapshot.publicName,
     description: snapshot.description ?? '',
@@ -132,12 +137,29 @@ function createDeferredNativeProxyDefinition(router, snapshot) {
       schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false },
       render: (_args, val) => [{ type: 'text', text: String(val?.text ?? '') }],
     },
+    projectContent(exec, result) {
+      const projected = projections.get(exec);
+      if (projected === undefined) return undefined;
+      projections.delete(exec);
+      if (result?.isError) return undefined;
+      return projected;
+    },
     async execute(rawArgs, exec) {
       await router.manager.ensureAgentActiveMounts(router.agent, router.state);
-      const { item } = await router.resolveTargetTool(snapshot.serverName, snapshot.rawName, exec?.abort?.signal);
+      const { item } = await router.resolveTargetTool(snapshot.serverName, snapshot.publicName || snapshot.rawName, execSignalOf(exec));
       const argsObj = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
       const value = await item.def.execute(argsObj, exec);
       const rendered = item.def.output.render(argsObj, value);
+      if (typeof item.def.projectContent === 'function' && exec) {
+        const projected = item.def.projectContent(exec, {
+          isError: false,
+          value,
+          content: rendered,
+        });
+        if (Array.isArray(projected)) {
+          projections.set(exec, projected);
+        }
+      }
       const txt = rendered.map(b => (b?.type === 'text' ? b.text : '')).filter(Boolean).join('\n');
       return { text: txt || `(${item.rawName} completed)` };
     },
@@ -182,12 +204,13 @@ export class AgentMcpRouter {
 
     // Prefix-cache state
     this.locked = false;
+    this.hydratedNeedsBaseline = false;
+    this.hydratedInstructionServers = new Set();
     this.hasCallMcpTool = true;
     this.lockedNativeTools = new Map();
     this.lockedResourceServers = new Set();
     this.lockedMcpInstructions = new Map();
     this.lockedRuleSections = new Map();
-    this.pendingRebuildReason = undefined;
     this.lastTimeScanSeq = 0;
     this.cachedLastAssistantTimeMs = undefined;
     this.cachedLastHeaderTimeMs = undefined;
@@ -204,26 +227,114 @@ export class AgentMcpRouter {
     }
     if (!header) {
       this.locked = false;
+      this.hydratedNeedsBaseline = false;
       this.hasCallMcpTool = true;
       return;
     }
 
     this.locked = true;
+    this.hydratedNeedsBaseline = true;
     const tools = Array.isArray(header.tools) ? header.tools : [];
     this.hasCallMcpTool = tools.some(t => t?.name === CALL_MCP_TOOL_NAME);
+
+    // Build known catalog server definitions sorted by longest server name first
+    // so server names containing `__` and >64-char SHA-hashed tool names resolve accurately.
+    const knownServers = [];
+    const seenServerNames = new Set();
+    for (const setEntry of this.manager?.catalog ?? []) {
+      for (const srv of setEntry?.serverDefs ?? []) {
+        if (!srv?.name || seenServerNames.has(srv.name)) continue;
+        seenServerNames.add(srv.name);
+        const sanitizedSrv = srv.name.replace(/[^A-Za-z0-9_-]/g, '_');
+        knownServers.push({ srv, sanitizedSrv, setId: setEntry.id });
+      }
+    }
+    knownServers.sort((a, b) => b.sanitizedSrv.length - a.sanitizedSrv.length);
+
     for (const tool of tools) {
       if (!tool || typeof tool.name !== 'string' || !tool.name.startsWith('mcp__')) continue;
-      const parts = tool.name.slice(5).split('__');
-      const serverGuess = parts[0] || 'mcp';
-      const rawGuess = parts.slice(1).join('__') || tool.name;
+      let serverGuess;
+      let rawGuess;
+      let matchedSetId;
+      let matchedSrv;
+
+      for (const cand of knownServers) {
+        const prefix = `mcp__${cand.sanitizedSrv}__`;
+        const truncatedPrefix = prefix.length > 51 ? prefix.slice(0, 51) : '';
+        if (tool.name.startsWith(prefix) || (truncatedPrefix && tool.name.startsWith(truncatedPrefix))) {
+          serverGuess = cand.srv.name;
+          rawGuess = tool.name.startsWith(prefix)
+            ? (tool.name.slice(prefix.length) || tool.name)
+            : tool.name;
+          matchedSetId = cand.setId;
+          matchedSrv = cand.srv;
+          const cachedMeta = this.manager?.mcpPool?.cachedMetadata?.(cand.srv.poolKey);
+          if (Array.isArray(cachedMeta?.tools)) {
+            const exactRaw = cachedMeta.tools.find(rt => publicToolName(cand.srv.name, rt.name) === tool.name);
+            if (exactRaw?.name) rawGuess = exactRaw.name;
+          }
+          break;
+        }
+        const cachedMeta = this.manager?.mcpPool?.cachedMetadata?.(cand.srv.poolKey);
+        if (Array.isArray(cachedMeta?.tools)) {
+          const exactRaw = cachedMeta.tools.find(rt => publicToolName(cand.srv.name, rt.name) === tool.name);
+          if (exactRaw?.name) {
+            serverGuess = cand.srv.name;
+            rawGuess = exactRaw.name;
+            matchedSetId = cand.setId;
+            matchedSrv = cand.srv;
+            break;
+          }
+        }
+      }
+
+      if (!serverGuess) {
+        const parts = tool.name.slice(5).split('__');
+        serverGuess = parts[0] || 'mcp';
+        rawGuess = parts.slice(1).join('__') || tool.name;
+      }
+
       this.lockedNativeTools.set(tool.name, {
         publicName: tool.name,
         rawName: rawGuess,
         serverName: serverGuess,
-        setId: undefined,
+        setId: matchedSetId,
         description: tool.description ?? '',
         parameters: tool.parameters ? structuredClone(tool.parameters) : { type: 'object', properties: {} },
       });
+
+      // Any server with eager native tools in the persisted session header had its resources
+      // and server prompt instructions exposed in the baseline prefix (`contents[0]`).
+      this.lockedResourceServers.add(serverGuess);
+      this.hydratedInstructionServers.add(serverGuess);
+      if (matchedSrv !== undefined && !this.lockedMcpInstructions.has(serverGuess)) {
+        const cachedMeta = this.manager?.mcpPool?.cachedMetadata?.(matchedSrv.poolKey);
+        if (cachedMeta?.instructions) {
+          this.lockedMcpInstructions.set(serverGuess, cachedMeta.instructions);
+        }
+      }
+    }
+  }
+
+  completeHydratedBaseline() {
+    if (!this.hydratedNeedsBaseline) return;
+    this.hydratedNeedsBaseline = false;
+    for (const mounted of this.state.sets.values()) {
+      for (const sec of mounted.registeredRuleSections ?? []) {
+        if (!this.lockedRuleSections.has(sec.name)) {
+          this.lockedRuleSections.set(sec.name, { name: sec.name, order: sec.order, text: sec.text });
+        }
+      }
+      for (const record of mounted.mcp) {
+        const srv = record.server;
+        const srvName = record.binding?.serverName ?? srv?.name ?? record.name;
+        if (!srvName || !this.hydratedInstructionServers.has(srvName) || this.lockedMcpInstructions.has(srvName)) continue;
+        const liveInstr = record.binding?.entry?.instructions
+          || (srv?.poolKey ? this.manager?.mcpPool?.cachedMetadata?.(srv.poolKey)?.instructions : '');
+        if (liveInstr) {
+          this.lockedMcpInstructions.set(srvName, liveInstr);
+        }
+      }
     }
   }
 
@@ -368,9 +479,29 @@ export class AgentMcpRouter {
     }
   }
 
-  desiredToolMode(setId, serverDef, rawToolName) {
+  resolveModeContext(precomputed = undefined) {
+    if (precomputed !== undefined) return precomputed;
+    const now = Date.now();
+    if (
+      this._cachedModeCtx !== undefined
+      && this._cachedModeCtx.project === this.state.project
+      && (now - this._cachedModeCtx.at) < 250
+    ) {
+      return this._cachedModeCtx.value;
+    }
     const shared = this.manager.prepareManifestContext();
     const manifest = this.manager.readManifest(this.state.project, shared.skills, shared);
+    const value = { shared, manifest };
+    this._cachedModeCtx = { project: this.state.project, at: now, value };
+    return value;
+  }
+
+  invalidateModeContext() {
+    this._cachedModeCtx = undefined;
+  }
+
+  desiredToolMode(setId, serverDef, rawToolName, precomputed = undefined) {
+    const { shared, manifest } = this.resolveModeContext(precomputed);
     const setKey = String(setId ?? '').toLowerCase();
     const setEffective = manifest.mcpModeView?.[setKey]?.effective;
     const defaultMode = shared.global.defaultMcpMode ?? DEFAULT_GLOBAL_MCP_MODE;
@@ -395,6 +526,12 @@ export class AgentMcpRouter {
   resolveServerPromptInstructions(setId, serverDef, binding) {
     const serverName = binding.serverName;
     if (this.locked) {
+      if (!this.lockedMcpInstructions.has(serverName) && this.hydratedInstructionServers.has(serverName)) {
+        const hydratedInstr = binding.entry?.instructions ?? '';
+        if (hydratedInstr) {
+          this.lockedMcpInstructions.set(serverName, hydratedInstr);
+        }
+      }
       return this.lockedMcpInstructions.get(serverName) ?? '';
     }
     const rawTools = binding.entry?.tools ?? [];
@@ -616,14 +753,14 @@ export class AgentMcpRouter {
     }
 
     this.locked = true;
-    this.pendingRebuildReason = undefined;
     this.syncHeldTools();
   }
 
-  unlockForRebuild(reason = 'manual') {
+  unlockForRebuild() {
     this.locked = false;
+    this.hydratedNeedsBaseline = false;
+    this.hydratedInstructionServers.clear();
     this.hasCallMcpTool = true;
-    this.pendingRebuildReason = reason;
     this.lastFallbackDigest = undefined;
     this.lockedNativeTools.clear();
     this.lockedResourceServers.clear();
@@ -748,6 +885,8 @@ export class AgentMcpRouter {
     const pendingReasons = [];
     let tailToolsCount = 0;
 
+    this.invalidateModeContext();
+    const modeCtx = this.resolveModeContext();
     const activeNativePublicNames = new Set();
     const enabledServerDefs = new Map();
 
@@ -779,7 +918,7 @@ export class AgentMcpRouter {
           const pubName = publicToolName(serverDef.name, tool.name);
           if (disabledSet.has(pubName)) continue;
 
-          const desiredMode = this.desiredToolMode(mounted.id, serverDef, tool.name);
+          const desiredMode = this.desiredToolMode(mounted.id, serverDef, tool.name, modeCtx);
           const isCurrentlyNative = this.locked
             ? this.lockedNativeTools.has(pubName)
             : desiredMode === 'eager';
@@ -832,7 +971,7 @@ export class AgentMcpRouter {
         if (activeNativePublicNames.has(publicName)) continue;
         const enabledInfo = enabledServerDefs.get(snapshot.serverName);
         if (enabledInfo !== undefined) {
-          const desiredMode = this.desiredToolMode(enabledInfo.setId, enabledInfo.serverDef, snapshot.rawName);
+          const desiredMode = this.desiredToolMode(enabledInfo.setId, enabledInfo.serverDef, snapshot.rawName, modeCtx);
           if (desiredMode !== 'eager') {
             pendingReasons.push(`${publicName}: переключён в ${desiredMode}, останется в request.tools до /compact`);
           }
@@ -1021,10 +1160,11 @@ export class AgentMcpRouter {
     const binding = matchedRecord.binding;
     let foundItem;
     const serverToolNames = [];
-    for (const item of binding.toolDefinitions.values()) {
+    for (const [pubKey, item] of binding.toolDefinitions.entries()) {
       serverToolNames.push(item.rawName);
       if (
         item.rawName === wantedTool
+        || pubKey === rawTool
         || item.publicName === rawTool
         || normalizeLookupName(item.rawName) === wantedToolNorm
       ) {
@@ -1050,7 +1190,7 @@ export class AgentMcpRouter {
       throw new Error('call_mcp_tool requires non-empty "server" and "tool" string arguments.');
     }
 
-    const { binding, item } = await this.resolveTargetTool(server, tool, exec?.signal);
+    const { binding, item } = await this.resolveTargetTool(server, tool, execSignalOf(exec));
     const rawTool = item.rawTool;
 
     if (argsObj.inspect_only === true) {
@@ -1170,25 +1310,47 @@ export async function inspectChatTools(manager, options = {}) {
   }
 
   const toolsService = getService(manager.ctx, 'tools');
+  const normalizeToolSchemaRows = list => (Array.isArray(list) ? list : []).map(t => ({
+    name: t.name,
+    description: t.description ?? '',
+    parameters: t.parameters ?? { type: 'object', properties: {} },
+    ...(t.deferLoading === true ? { deferLoading: true } : {}),
+  }));
+  const readToolsFromService = scope => {
+    if (typeof toolsService?.getAll === 'function') {
+      try {
+        return normalizeToolSchemaRows(scope !== undefined ? toolsService.getAll(scope) : toolsService.getAll());
+      } catch {
+        if (typeof toolsService?.registrations?.getAll === 'function') {
+          try {
+            return normalizeToolSchemaRows(toolsService.registrations.getAll(scope));
+          } catch {
+            return [];
+          }
+        }
+        return [];
+      }
+    }
+    if (typeof toolsService?.schemas === 'function') {
+      try {
+        return scope !== undefined ? toolsService.schemas(scope) : toolsService.schemas();
+      } catch {
+        return [];
+      }
+    }
+    return null;
+  };
+
   let rawSchemas = [];
-  if (state?.agent && typeof toolsService?.schemas === 'function') {
-    try {
-      rawSchemas = toolsService.schemas(state.agent);
-    } catch {
-      rawSchemas = [];
+  if (state?.agent) {
+    const fromService = readToolsFromService(state.agent);
+    if (fromService !== null) {
+      rawSchemas = fromService;
+    } else if (state.agent.tools instanceof Map) {
+      rawSchemas = normalizeToolSchemaRows([...state.agent.tools.values()]);
     }
-  } else if (state?.agent?.tools instanceof Map) {
-    rawSchemas = [...state.agent.tools.values()].map(t => ({
-      name: t.name,
-      description: t.description ?? '',
-      parameters: t.parameters ?? { type: 'object', properties: {} },
-    }));
-  } else if (typeof toolsService?.schemas === 'function') {
-    try {
-      rawSchemas = toolsService.schemas();
-    } catch {
-      rawSchemas = [];
-    }
+  } else {
+    rawSchemas = readToolsFromService(undefined) ?? [];
   }
 
   const knownProjectMcpByPublic = new Map();

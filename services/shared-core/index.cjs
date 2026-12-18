@@ -111,11 +111,15 @@ function parseFrontmatter(text) {
       data[key] = (block[1] === '>' ? parts.join(' ') : parts.join('\n')).trim();
       continue;
     }
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1);
+    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+      value = value.slice(1, -1).replace(/\\(["\\nrt])/g, (_m, ch) => {
+        if (ch === 'n') return '\n';
+        if (ch === 'r') return '\r';
+        if (ch === 't') return '\t';
+        return ch;
+      });
+    } else if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
+      value = value.slice(1, -1).replace(/''/g, "'");
     }
     data[key] = value;
   }
@@ -453,6 +457,411 @@ function buildSwitchView({ project, global, bases, kindDefault, names }) {
   return view;
 }
 
+function escapeYamlDoubleQuoted(value) {
+  return String(value ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+    .replace(/\t/g, '\\t');
+}
+
+function parseGitHubRepoUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  const trimmed = rawUrl.trim();
+  const ghMatch = trimmed.match(/(?:github\.com[/:]|git@github\.com:)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?(?:[/?#].*)?$/i);
+  if (!ghMatch) return null;
+  const owner = ghMatch[1];
+  const repo = ghMatch[2];
+  if (!owner || !repo || owner === '.' || owner === '..' || repo === '.' || repo === '..') {
+    return null;
+  }
+  return {
+    owner,
+    repo,
+    label: `${owner}/${repo}`,
+    repoUrl: trimmed,
+    cleanUrl: `https://github.com/${owner}/${repo}`,
+  };
+}
+
+function isSafeHttpUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch (_) {
+    return false;
+  }
+}
+
+function stripEagerToolFlags(srv) {
+  if (srv.tools && typeof srv.tools === 'object' && !Array.isArray(srv.tools)) {
+    const cleanedTools = {};
+    for (const [tKey, tVal] of Object.entries(srv.tools)) {
+      if (tVal && typeof tVal === 'object' && !Array.isArray(tVal)) {
+        const copy = { ...tVal };
+        delete copy.eager;
+        if (Object.keys(copy).length > 0) cleanedTools[tKey] = copy;
+      }
+    }
+    if (Object.keys(cleanedTools).length > 0) srv.tools = cleanedTools;
+    else delete srv.tools;
+  }
+}
+
+function applyMcpModeToServerContainer(currentDoc, mode, fileName = 'mcp_config.json') {
+  const current = currentDoc && typeof currentDoc === 'object' && !Array.isArray(currentDoc) ? currentDoc : {};
+  const containerKey =
+    current.mcpServers && typeof current.mcpServers === 'object' && !Array.isArray(current.mcpServers)
+      ? 'mcpServers'
+      : current.servers && typeof current.servers === 'object' && !Array.isArray(current.servers)
+        ? 'servers'
+        : undefined;
+  if (!containerKey) {
+    throw new Error(`${fileName}: отсутствует объект mcpServers`);
+  }
+
+  const nextContainer = {};
+  let changed = false;
+  for (const [srvKey, rawSrv] of Object.entries(current[containerKey])) {
+    if (rawSrv === null || typeof rawSrv !== 'object' || Array.isArray(rawSrv)) {
+      nextContainer[srvKey] = rawSrv;
+      continue;
+    }
+    const srv = { ...rawSrv };
+    const beforeJson = JSON.stringify(srv);
+    delete srv.forceAllToolsEager;
+    delete srv.loadingMode;
+
+    if (mode === 'eager') {
+      srv.force_all_tools_eager = true;
+      delete srv.mode;
+    } else if (mode === 'brief') {
+      delete srv.force_all_tools_eager;
+      srv.mode = 'brief';
+      stripEagerToolFlags(srv);
+    } else if (mode === 'lazy' || mode === 'auto' || mode === null || mode === undefined) {
+      delete srv.force_all_tools_eager;
+      delete srv.mode;
+      stripEagerToolFlags(srv);
+    } else {
+      throw new Error(`неизвестный режим MCP: ${String(mode)}`);
+    }
+
+    if (JSON.stringify(srv) !== beforeJson) changed = true;
+    nextContainer[srvKey] = srv;
+  }
+
+  return {
+    changed,
+    containerKey,
+    nextDoc: changed ? { ...current, [containerKey]: nextContainer } : current,
+  };
+}
+
+const SERVER_NAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
+
+function normalizeMcpServerName(raw) {
+  const cleaned = String(raw ?? '').trim().replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  const candidate = cleaned.slice(0, 32);
+  return SERVER_NAME_PATTERN.test(candidate) ? candidate : undefined;
+}
+
+function expandMcpPluginRoot(text, setDir) {
+  if (typeof text !== 'string' || !setDir) return text;
+  return text.replace(/\$\{(?:CLAUDE_PLUGIN_ROOT|CURSOR_PLUGIN_ROOT|PLUGIN_ROOT|PLUGIN_DIR|PLUGIN_DATA)\}/g, setDir);
+}
+
+function expandMcpStringMap(raw, setDir) {
+  const out = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+      out[key] = expandMcpPluginRoot(String(value), setDir);
+    }
+  }
+  return out;
+}
+
+function stableStringify(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(value[k])}`).join(',')}}`;
+}
+
+function mcpServerPoolKey(config) {
+  if (!config || typeof config !== 'object') return '';
+  const identity = config.transport === 'streamable-http'
+    ? {
+        serverName: config.serverName,
+        transport: 'streamable-http',
+        url: config.url,
+        headers: config.headers || {},
+      }
+    : {
+        serverName: config.serverName,
+        transport: 'stdio',
+        command: config.command,
+        args: config.args || [],
+        env: config.env || {},
+        cwd: config.cwd || '',
+      };
+  return `${config.serverName}:${crypto.createHash('sha256').update(stableStringify(identity)).digest('hex').slice(0, 16)}`;
+}
+
+function toMcpClientConfig(serverName, raw, setDir = '') {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const timeout = Number(raw.toolCallTimeoutMs);
+  const url = raw.url !== undefined ? raw.url : (raw.serverUrl !== undefined ? raw.serverUrl : raw.httpUrl);
+  if (typeof url === 'string' && url.trim()) {
+    const config = { serverName, transport: 'streamable-http', url: expandMcpPluginRoot(url.trim(), setDir) };
+    if (raw.headers && typeof raw.headers === 'object' && !Array.isArray(raw.headers)) {
+      config.headers = expandMcpStringMap(raw.headers, setDir);
+    }
+    if (Number.isFinite(timeout) && timeout > 0) config.toolCallTimeoutMs = timeout;
+    return config;
+  }
+  if (typeof raw.command === 'string' && raw.command.trim()) {
+    const config = { serverName, transport: 'stdio', command: expandMcpPluginRoot(raw.command.trim(), setDir) };
+    if (Array.isArray(raw.args)) config.args = raw.args.map((arg) => expandMcpPluginRoot(String(arg), setDir));
+    else if (typeof raw.args === 'string' && raw.args.trim()) config.args = [expandMcpPluginRoot(raw.args.trim(), setDir)];
+    if (raw.env && typeof raw.env === 'object' && !Array.isArray(raw.env)) config.env = expandMcpStringMap(raw.env, setDir);
+    if (typeof raw.cwd === 'string' && raw.cwd.trim()) config.cwd = expandMcpPluginRoot(raw.cwd.trim(), setDir);
+    if (Number.isFinite(timeout) && timeout > 0) config.toolCallTimeoutMs = timeout;
+    return config;
+  }
+  return undefined;
+}
+
+function parseMcpServerMap(raw, candidateLabel = 'mcp_config.json', setDir = '') {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { file: candidateLabel, servers: [], problems: [`${candidateLabel}: mcpServers must be an object`] };
+  }
+  const servers = [];
+  const problems = [];
+  const used = new Set();
+  for (const [key, value] of Object.entries(raw)) {
+    if (value !== null && typeof value === 'object' && value.enabled === false) continue;
+    let serverName = normalizeMcpServerName(key);
+    if (serverName === undefined) {
+      problems.push(`${candidateLabel}: "${key}" is not a usable server name`);
+      continue;
+    }
+    if (used.has(serverName)) {
+      const base = serverName.slice(0, 28);
+      let suffix = 2;
+      while (used.has(`${base}-${suffix}`)) suffix += 1;
+      serverName = `${base}-${suffix}`;
+    }
+    const config = toMcpClientConfig(serverName, value, setDir);
+    if (config === undefined) {
+      problems.push(`${candidateLabel}: "${key}" names neither command nor url`);
+      continue;
+    }
+    const disabledTools = Array.isArray(value && value.disabledTools)
+      ? value.disabledTools.filter((item) => typeof item === 'string' && item.trim()).map((item) => item.trim())
+      : [];
+    const forceAllToolsEager = Boolean(value && (value.force_all_tools_eager === true || value.forceAllToolsEager === true));
+    const declaredMode = normalizeMcpMode(value && (value.mode !== undefined ? value.mode : value.loadingMode));
+    const eagerTools = [];
+    const lazyTools = [];
+    if (value && value.tools !== null && typeof value.tools === 'object' && !Array.isArray(value.tools)) {
+      for (const [toolName, toolCfg] of Object.entries(value.tools)) {
+        if (!toolName.trim() || toolCfg === null || typeof toolCfg !== 'object') continue;
+        if (toolCfg.eager === true) eagerTools.push(toolName.trim());
+        else if (toolCfg.eager === false) lazyTools.push(toolName.trim());
+      }
+      eagerTools.sort();
+      lazyTools.sort();
+    }
+    used.add(serverName);
+    servers.push({
+      name: serverName,
+      rawConfig: value,
+      config,
+      poolKey: mcpServerPoolKey(config),
+      disabledTools,
+      forceAllToolsEager,
+      declaredMode,
+      eagerTools,
+      lazyTools,
+    });
+  }
+  return { file: candidateLabel, servers, problems };
+}
+
+function defaultReadJsonSafe(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+    return JSON.parse(raw);
+  } catch (_) {
+    return null;
+  }
+}
+
+function isInsideDir(childPath, parentDir) {
+  const parentCanon = canonicalPath(parentDir);
+  const childCanon = canonicalPath(childPath);
+  const rel = path.relative(parentCanon, childCanon);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function firstNonEmptyText(...values) {
+  for (const val of values) {
+    if (typeof val === 'string' && val.trim()) return val.trim();
+  }
+  return '';
+}
+
+function readSetMcpServers(setDir, readJsonFn = defaultReadJsonSafe) {
+  for (const candidate of DEDICATED_MCP_FILES) {
+    const p = path.join(setDir, candidate);
+    if (!fs.existsSync(p)) continue;
+    const doc = readJsonFn(p);
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+      return {
+        file: candidate,
+        canWriteMcpFile: true,
+        servers: [],
+        problems: [`${candidate} is not a JSON object`],
+        mcpConfigMode: 'none',
+      };
+    }
+    const raw = doc.mcpServers !== undefined ? doc.mcpServers : (doc.servers !== undefined ? doc.servers : {});
+    const parsed = parseMcpServerMap(raw, candidate, setDir);
+    return {
+      file: candidate,
+      canWriteMcpFile: true,
+      servers: parsed.servers,
+      problems: parsed.problems,
+      mcpConfigMode: summarizeSetConfigMcpMode(parsed.servers),
+    };
+  }
+
+  const manifestCandidates = [
+    'plugin.json',
+    path.join('.claude-plugin', 'plugin.json'),
+    path.join('.cursor-plugin', 'plugin.json'),
+    'gemini-extension.json',
+  ];
+  for (const candidate of manifestCandidates) {
+    const p = path.join(setDir, candidate);
+    if (!fs.existsSync(p)) continue;
+    const doc = readJsonFn(p);
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc) || doc.mcpServers === undefined) continue;
+    if (typeof doc.mcpServers === 'string' && doc.mcpServers.trim()) {
+      const refPath = path.resolve(setDir, doc.mcpServers.trim());
+      if (!isInsideDir(refPath, setDir) || !fs.existsSync(refPath)) continue;
+      const refDoc = readJsonFn(refPath);
+      if (!refDoc || typeof refDoc !== 'object' || Array.isArray(refDoc)) {
+        return {
+          file: candidate,
+          canWriteMcpFile: false,
+          servers: [],
+          problems: [`${candidate}: referenced MCP file is not a JSON object`],
+          mcpConfigMode: 'none',
+        };
+      }
+      const relFile = path.relative(setDir, refPath);
+      const isDedicated = DEDICATED_MCP_FILES.has(relFile);
+      const raw = refDoc.mcpServers !== undefined ? refDoc.mcpServers : (refDoc.servers !== undefined ? refDoc.servers : {});
+      const parsed = parseMcpServerMap(raw, candidate, setDir);
+      return {
+        file: isDedicated ? relFile : candidate,
+        canWriteMcpFile: isDedicated,
+        servers: parsed.servers,
+        problems: parsed.problems,
+        mcpConfigMode: summarizeSetConfigMcpMode(parsed.servers),
+      };
+    }
+    const parsed = parseMcpServerMap(doc.mcpServers, candidate, setDir);
+    return {
+      file: candidate,
+      canWriteMcpFile: false,
+      servers: parsed.servers,
+      problems: parsed.problems,
+      mcpConfigMode: summarizeSetConfigMcpMode(parsed.servers),
+    };
+  }
+
+  return { file: undefined, canWriteMcpFile: false, servers: [], problems: [], mcpConfigMode: 'none' };
+}
+
+function readSetManifestMeta(setDir, fallbackId = '', readJsonFn = defaultReadJsonSafe) {
+  const readObj = (relPath) => {
+    const p = path.join(setDir, relPath);
+    if (!fs.existsSync(p)) return {};
+    const doc = readJsonFn(p);
+    return doc && typeof doc === 'object' && !Array.isArray(doc) ? doc : {};
+  };
+
+  const pluginJson = readObj('plugin.json');
+  const cursorJson = readObj(path.join('.cursor-plugin', 'plugin.json'));
+  const claudeJson = readObj(path.join('.claude-plugin', 'plugin.json'));
+  const geminiJson = readObj('gemini-extension.json');
+  const serverJson = readObj('server.json');
+  const packageJson = readObj('package.json');
+
+  const selfDisabled = typeof pluginJson.disabled === 'boolean'
+    ? (pluginJson.disabled ? true : undefined)
+    : ([packageJson, cursorJson, claudeJson, geminiJson].some((m) => m.disabled === true || m.enabled === false) ? true : undefined);
+
+  let author = '';
+  for (const m of [pluginJson, cursorJson, claudeJson, geminiJson, packageJson]) {
+    if (!m.author) continue;
+    const str = typeof m.author === 'object' ? String(m.author.name || '').trim() : String(m.author).trim();
+    if (str) { author = str; break; }
+  }
+
+  let repository = null;
+  for (const m of [pluginJson, cursorJson, claudeJson, geminiJson, packageJson]) {
+    if (m.repository) { repository = m.repository; break; }
+    if (m.homepage) { repository = m.homepage; break; }
+  }
+
+  return {
+    title: firstNonEmptyText(
+      pluginJson.displayName,
+      pluginJson.title,
+      cursorJson.displayName,
+      cursorJson.title,
+      claudeJson.displayName,
+      claudeJson.title,
+      packageJson.meta && packageJson.meta.title,
+      geminiJson.displayName,
+      geminiJson.title,
+      pluginJson.name,
+      geminiJson.name,
+      cursorJson.name,
+      claudeJson.name,
+      serverJson.title,
+      fallbackId
+    ),
+    description: firstNonEmptyText(
+      pluginJson.description,
+      geminiJson.description,
+      cursorJson.description,
+      claudeJson.description,
+      packageJson.meta && packageJson.meta.description,
+      packageJson.description,
+      serverJson.description
+    ),
+    version: firstNonEmptyText(
+      pluginJson.version,
+      cursorJson.version,
+      claudeJson.version,
+      geminiJson.version,
+      packageJson.version,
+      serverJson.version
+    ),
+    author,
+    repository,
+    selfDisabled,
+  };
+}
+
 exports.SKILL_NAME_PATTERN = SKILL_NAME_PATTERN;
 exports.SOURCE_KINDS = SOURCE_KINDS;
 exports.KIND_DEFAULT_ON = KIND_DEFAULT_ON;
@@ -462,6 +871,16 @@ exports.DEDICATED_MCP_FILES = DEDICATED_MCP_FILES;
 exports.canonicalPath = canonicalPath;
 exports.writeFileAtomicSync = writeFileAtomicSync;
 exports.writeJsonAtomicSync = writeJsonAtomicSync;
+exports.escapeYamlDoubleQuoted = escapeYamlDoubleQuoted;
+exports.parseGitHubRepoUrl = parseGitHubRepoUrl;
+exports.isSafeHttpUrl = isSafeHttpUrl;
+exports.applyMcpModeToServerContainer = applyMcpModeToServerContainer;
+exports.normalizeMcpServerName = normalizeMcpServerName;
+exports.mcpServerPoolKey = mcpServerPoolKey;
+exports.toMcpClientConfig = toMcpClientConfig;
+exports.parseMcpServerMap = parseMcpServerMap;
+exports.readSetMcpServers = readSetMcpServers;
+exports.readSetManifestMeta = readSetManifestMeta;
 exports.frontmatterBoolean = frontmatterBoolean;
 exports.parseFrontmatter = parseFrontmatter;
 exports.stripFrontmatter = stripFrontmatter;

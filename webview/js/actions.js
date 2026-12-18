@@ -10,15 +10,6 @@ function togglePluginGlobal(pluginId, enable, physicalPath = null) {
   if (plugin && plugin.id && plugin.id !== pluginId) {
     trackItemLoading(plugin.id);
   }
-
-  if (activePluginId && (activePluginId === pluginId || (plugin && activePluginId === plugin.id))) {
-    const dSwitch = document.getElementById('detail-switch-container');
-    const dLoader = document.getElementById('detail-loader');
-    if (dSwitch && dLoader) {
-      dSwitch.style.display = 'none';
-      dLoader.style.display = 'block';
-    }
-  }
   vscode.postMessage({ command: 'togglePluginGlobal', id: pluginId, enable: enable, physicalPath: physicalPath, etaMs: etaMs, skillsCount: count });
 }
 window.togglePluginGlobal = togglePluginGlobal;
@@ -91,20 +82,6 @@ function disconnectFolder(sourceFile, configuredPath) {
 }
 window.disconnectFolder = disconnectFolder;
 
-function toggleItem(category, itemId, enable, physicalPath = null) {
-  setSyncingState(2100);
-  if (category === 'plugin') {
-    togglePluginGlobal(itemId, enable, physicalPath);
-  } else if (category === 'skill') {
-    toggleSkillGlobal(itemId, enable, null, physicalPath);
-  } else {
-    // Non-blocking: only show loader for this specific item, never lock other items
-    trackItemLoading(itemId);
-    vscode.postMessage({ command: 'toggle', category: category, id: itemId, enable: enable });
-  }
-}
-window.toggleItem = toggleItem;
-
 function openItemFolder(category, itemId, isEnabled, isLocal, physicalPath) {
   vscode.postMessage({
     command: 'openItemFolder',
@@ -152,6 +129,16 @@ function moveItem(itemId, category, sourcePluginId, isEnabled, isLocal, physical
 window.moveItem = moveItem;
 
 function deleteItem(category, itemId, displayName, physicalPath) {
+  if (typeof openDeleteConfirmModal === 'function') {
+    openDeleteConfirmModal({
+      kind: 'item',
+      category: category,
+      itemId: itemId,
+      displayName: displayName || itemId,
+      physicalPath: physicalPath || ''
+    });
+    return;
+  }
   setSyncingState(2100);
   vscode.postMessage({
     command: 'deleteItem',
@@ -175,6 +162,16 @@ function toggleHook(physicalPath, hookName, enable) {
 window.toggleHook = toggleHook;
 
 function deleteHook(hookName, physicalPath) {
+  if (typeof openDeleteConfirmModal === 'function') {
+    openDeleteConfirmModal({
+      kind: 'hook',
+      category: 'hook',
+      hookName: hookName,
+      displayName: hookName,
+      physicalPath: physicalPath || ''
+    });
+    return;
+  }
   setSyncingState(2100);
   vscode.postMessage({
     command: 'deleteHook',
@@ -185,6 +182,16 @@ function deleteHook(hookName, physicalPath) {
 window.deleteHook = deleteHook;
 
 function deleteMcpServer(serverName, physicalPath) {
+  if (typeof openDeleteConfirmModal === 'function') {
+    openDeleteConfirmModal({
+      kind: 'mcp',
+      category: 'mcp',
+      serverName: serverName,
+      displayName: serverName,
+      physicalPath: physicalPath || ''
+    });
+    return;
+  }
   setSyncingState(2100);
   vscode.postMessage({
     command: 'deleteMcpServer',
@@ -203,19 +210,6 @@ function moveHook(hookName, physicalPath) {
   moveItem(hookName, 'hook', null, false, false, physicalPath);
 }
 window.moveHook = moveHook;
-
-function editMetadata(field) {
-  if (!activePluginId) return;
-  if (typeof enterHeroEditMode === 'function') {
-    enterHeroEditMode(field);
-    return;
-  }
-  if (typeof openEditPluginModal === 'function') {
-    openEditPluginModal(activePluginId, field);
-    return;
-  }
-}
-window.editMetadata = editMetadata;
 
 function openExternalUrl(url, event) {
   if (event) {

@@ -67,6 +67,28 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * Resolve `uiSession.sessionStatus` safely across DSH v0.3.0-rc.2+ (where
+     * `@deepseek-ai/dsh-client-ui-session-status` registers a dotted Cordis service
+     * `'uiSession.sessionStatus'`, so raw `uiSession.sessionStatus` property access
+     * throws `cannot get property "uiSession.sessionStatus" without inject`) and
+     * DSH v0.2.x / v0.3.0-rc.1 (where `sessionStatus` lived on `uiSession`).
+     */
+    const psxSessionStatusStoreRef = { current: null };
+
+    function sessionStatusOf(ctx) {
+      if (psxSessionStatusStoreRef.current !== null) return psxSessionStatusStoreRef.current;
+      const direct = service(ctx, 'uiSession.sessionStatus');
+      if (direct !== undefined) return direct;
+      const uiSession = service(ctx, 'uiSession');
+      if (!uiSession) return undefined;
+      try {
+        return uiSession.sessionStatus;
+      } catch {
+        return undefined;
+      }
+    }
+
     function activeLangOf(ctx) {
       try {
         const raw = String(service(ctx, 'locale')?.getSnapshot?.()?.locale ?? 'ru').toLowerCase();
@@ -114,13 +136,6 @@ window.__ModuleLoader__.load({
         if (typeof t === 'string' && t.trim()) return t.trim();
       } catch {}
       return String(fallbackTitle ?? '').trim();
-    }
-
-    function formatSessionOptionLabel(ctx, sessionId, fallbackTitle = '') {
-      const title = sessionTitleOf(ctx, sessionId, fallbackTitle);
-      const shortId = shortSessionId(sessionId);
-      if (title) return shortId ? `${title} (${shortId})` : title;
-      return shortId ? `Новый чат без названия (${shortId})` : String(sessionId ?? '');
     }
 
     function projectPathForSession(ctx, sessionId) {
@@ -191,15 +206,7 @@ window.__ModuleLoader__.load({
     }, h('path', { d: 'M6 3.5 10.5 8 6 12.5' }));
 
     function currentProjectPath(ctx) {
-      const sessionId = currentSessionId(ctx);
-      if (sessionId === undefined) return '';
-      try {
-        const items = service(ctx, 'workspaces')?.list?.getSnapshot?.()?.items ?? [];
-        const workspace = items.find(item => (item?.sessionIds ?? []).includes(sessionId));
-        return typeof workspace?.path === 'string' ? workspace.path : '';
-      } catch {
-        return '';
-      }
+      return projectPathForSession(ctx, currentSessionId(ctx));
     }
 
     function normalizePathCompare(val) {
@@ -392,7 +399,6 @@ window.__ModuleLoader__.load({
       border-left-width:3px; border-left-color:var(--dsw-alias-state-success-primary);
       color:var(--dsw-alias-label-primary); box-shadow:var(--dsw-elevation-prominent); pointer-events:auto; }
     .psx-banner.psx-ok { border-left-color:var(--dsw-alias-state-success-primary); }
-    .psx-banner.psx-error { border-left-color:var(--dsw-alias-state-error-primary); color:var(--dsw-alias-label-primary); }
     .psx-toast-close { border:none; background:transparent; color:var(--dsw-alias-label-secondary);
       cursor:pointer; font-size:12px; line-height:1; padding:2px 4px; border-radius:4px; flex:0 0 auto; }
     .psx-toast-close:hover { background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); }
@@ -403,7 +409,6 @@ window.__ModuleLoader__.load({
       padding:2px 7px; border-radius:12px; cursor:help; white-space:nowrap;
       background:var(--dsw-alias-bg-layer-2); border:1px solid currentColor; }
     .psx-pill-on { color:var(--dsw-alias-state-success-primary); }
-    .psx-pill-off { color:var(--dsw-alias-state-error-primary); }
     .psx-pill-idle { color:var(--dsw-alias-state-idle-primary); }
     .psx-dot { width:6px; height:6px; border-radius:50%; background:currentColor; flex:0 0 auto; }
     .psx-switch { display:inline-flex; align-items:center; gap:7px; font-size:11px; cursor:pointer;
@@ -450,7 +455,7 @@ window.__ModuleLoader__.load({
       max-height:320px; overflow:auto; }
 
     .psx-group-card { overflow:hidden; }
-    .psx-group-card.psx-group-accent-direct { border-left:3px solid var(--dsw-alias-state-warn-primary); }
+    .psx-group-card.psx-group-accent-direct { border-left:3px solid var(--dsw-alias-state-success-primary); }
     .psx-group-card.psx-group-accent-tail { border-left:3px solid var(--dsw-alias-state-success-primary); }
     .psx-group-card.psx-group-accent-deferred { border-left:3px solid var(--dsw-alias-state-warn-primary); }
     .psx-group-card.psx-group-accent-builtin { border-left:3px solid var(--dsw-alias-border-l2); }
@@ -469,11 +474,7 @@ window.__ModuleLoader__.load({
     .psx-zone-label { font-size:10.5px; font-weight:700; letter-spacing:.06em; text-transform:uppercase;
       color:var(--dsw-alias-label-secondary); white-space:nowrap; }
 
-    .psx-chat-identity { display:flex; flex-direction:column; gap:4px; margin-top:6px; }
-    .psx-chat-title-line { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; }
-    .psx-chat-title { font-size:16px; font-weight:700; line-height:1.25; color:var(--dsw-alias-label-primary); }
     .psx-chat-uuid { font-size:11px; font-family:monospace; font-weight:400; color:var(--dsw-alias-label-secondary); }
-    .psx-chat-project { font-size:12px; font-weight:400; color:var(--dsw-alias-label-secondary); }
     .psx-chat-project-name { font-family:monospace; font-weight:500; color:var(--dsw-alias-label-secondary); }
 
     .psx-header-btn { position:relative; display:inline-flex; align-items:center; justify-content:center;
@@ -648,8 +649,8 @@ window.__ModuleLoader__.load({
       let activeBadge = null;
       let badgeInFlightSid = '';
       let badgeInFlight = null;
+      let badgeReqSeq = 0;
       let modalTarget = null;
-      let pendingPanelTab = '';
       const uiListeners = new Set();
       const badgeListeners = new Set();
       const modalListeners = new Set();
@@ -699,10 +700,11 @@ window.__ModuleLoader__.load({
         if (typeof fetch !== 'function') return null;
 
         badgeInFlightSid = sid;
+        const mySeq = ++badgeReqSeq;
         const req = (async () => {
           try {
             const data = await readChatBadge(sid);
-            if (!data || !uiPrefs.showLiveIndicators) return null;
+            if (!data || !uiPrefs.showLiveIndicators || mySeq < badgeReqSeq) return null;
             const badge = {
               sessionId: data.sessionId || sid,
               hasLiveSession: Boolean(data.hasLiveSession),
@@ -757,21 +759,14 @@ window.__ModuleLoader__.load({
         emit(modalListeners);
       }
 
-      function openProjectSetsPanel(ctx, initialTab = '') {
+      function openProjectSetsPanel(ctx) {
         closeModal();
-        if (initialTab) pendingPanelTab = initialTab;
         try {
           const layout = service(ctx, 'layout');
           if (typeof layout?.selectPanel === 'function') {
             layout.selectPanel(PANEL_ID);
           }
         } catch {}
-      }
-
-      function consumePendingPanelTab() {
-        const tab = pendingPanelTab;
-        pendingPanelTab = '';
-        return tab;
       }
 
       function useStoreSlice(getSnap, listeners) {
@@ -805,7 +800,6 @@ window.__ModuleLoader__.load({
         openModal,
         closeModal,
         openProjectSetsPanel,
-        consumePendingPanelTab,
         useUiPrefs: () => useStoreSlice(() => uiPrefs, uiListeners),
         useActiveBadge: () => useStoreSlice(() => activeBadge, badgeListeners),
         useModalTarget: () => useStoreSlice(() => modalTarget, modalListeners),
@@ -814,7 +808,6 @@ window.__ModuleLoader__.load({
           badgeInFlight = null;
           badgeInFlightSid = '';
           modalTarget = null;
-          pendingPanelTab = '';
           uiListeners.clear();
           badgeListeners.clear();
           modalListeners.clear();
@@ -974,11 +967,7 @@ window.__ModuleLoader__.load({
     function ChatToolsSection({
       ctx,
       projectPath,
-      liveSessions = [],
       activeSessionId,
-      initialTitle = '',
-      inModal = false,
-      searchQuery = '',
       busyRebuild,
       onRebuildCache,
       onError,
@@ -993,22 +982,15 @@ window.__ModuleLoader__.load({
       const [tailExpanded, setTailExpanded] = useState(false);
       const [turnSeq, setTurnSeq] = useState(0);
 
-      // Follow active chat unless manually chosen (or pinned by modal)
       useEffect(() => {
-        if (inModal && activeSessionId) {
+        if (activeSessionId) {
           setChosenSession(activeSessionId);
-          return;
         }
-        if (activeSessionId && (!chosenSession || !liveSessions.some(s => s.sessionId === chosenSession))) {
-          setChosenSession(activeSessionId);
-        } else if (!chosenSession && liveSessions.length > 0) {
-          setChosenSession(liveSessions[0].sessionId);
-        }
-      }, [inModal, activeSessionId, liveSessions, chosenSession]);
+      }, [activeSessionId]);
 
       // Subscribe to uiSession.sessionStatus so when a model step completes (locking cache), view updates automatically (0% idle CPU)
       useEffect(() => {
-        const statusStore = service(ctx, 'uiSession')?.sessionStatus;
+        const statusStore = sessionStatusOf(ctx);
         if (typeof statusStore?.subscribe !== 'function') return undefined;
         let wasRunning = false;
         const unsub = statusStore.subscribe(() => {
@@ -1058,8 +1040,7 @@ window.__ModuleLoader__.load({
       }, [loadReport, turnSeq]);
 
       const items = report?.items ?? [];
-      const effectiveQuery = inModal ? modalSearch : searchQuery;
-      const q = String(effectiveQuery ?? '').trim().toLowerCase();
+      const q = String(modalSearch ?? '').trim().toLowerCase();
 
       const filteredItems = useMemo(() => items.filter(it => {
         if (kindFilter === 'mcp' && it.origin !== 'project-set' && it.origin !== 'external-mcp' && it.origin !== 'router') return false;
@@ -1103,18 +1084,9 @@ window.__ModuleLoader__.load({
 
       const sum = report?.summary;
       const targetSessionId = report?.sessionId ?? chosenSession ?? '';
-      const liveRowTitle = liveSessions.find(s => s.sessionId === targetSessionId)?.title ?? '';
-      const resolvedChatTitle = sessionTitleOf(
-        ctx,
-        targetSessionId,
-        report?.sessionTitle || liveRowTitle || initialTitle || '',
-      );
-      const projectLabel = projectPath
-        ? (projectPath.split(/[\\/]/).filter(Boolean).pop() ?? projectPath)
-        : '';
       const hasDeferred = (report?.deferredServers?.length ?? 0) > 0;
       const pendingCount = report?.pendingChangesCount ?? 0;
-      const hasNarrowToolFilter = kindFilter !== 'all' || (inModal && modalSearch.trim().length > 0);
+      const hasNarrowToolFilter = kindFilter !== 'all' || modalSearch.trim().length > 0;
 
       const catBtn = (id, label) => h('button', {
         key: id,
@@ -1135,33 +1107,7 @@ window.__ModuleLoader__.load({
                   title: report.cacheLocked
                     ? 'Чат уже отправлял запросы к модели: верхний блок request.tools и contents[0] заморожены ради 99% кэша Google. Новые плагины до /compact подключаются через хвост.'
                     : 'До первого сообщения в чате (или сразу после /compact): все изменения применяются напрямую без расхода кэша.',
-                }, h('span', { className: 'psx-dot' }), report.cacheLocked ? 'Кэш защищён (заморожен)' : 'Чистый старт (до 1-го шага)') : null),
-              !inModal ? (
-                report?.hasLiveSession || targetSessionId
-                  ? h('div', { className: 'psx-chat-identity' },
-                      h('div', { className: 'psx-chat-title-line' },
-                        h('span', { className: 'psx-chat-title' },
-                          resolvedChatTitle || 'Новый чат (без названия)'),
-                        targetSessionId ? h('span', {
-                          className: 'psx-chat-uuid',
-                          title: targetSessionId,
-                        }, `#${shortSessionId(targetSessionId)}`) : null),
-                      projectLabel ? h('div', { className: 'psx-chat-project', title: projectPath },
-                        'Проект: ',
-                        h('span', { className: 'psx-chat-project-name' }, projectLabel)) : null)
-                  : h('div', { className: 'psx-desc' },
-                      'Открытых чатов в этом проекте сейчас нет — показан предварительный расчёт для нового чата.')
-              ) : null),
-            !inModal && liveSessions.length > 1 ? h('select', {
-              className: 'psx-mode-select',
-              value: chosenSession,
-              'aria-label': 'Выбор открытого чата',
-              title: 'Выберите открытый чат проекта для просмотра его инструментов',
-              onChange: ev => setChosenSession(ev.target.value),
-            }, ...liveSessions.map(s => h('option', {
-              key: s.sessionId,
-              value: s.sessionId,
-            }, formatSessionOptionLabel(ctx, s.sessionId, s.title)))) : null,
+                }, h('span', { className: 'psx-dot' }), report.cacheLocked ? 'Кэш защищён (заморожен)' : 'Чистый старт (до 1-го шага)') : null)),
             hasDeferred ? h('button', {
               type: 'button',
               className: 'psx-btn psx-btn-xs psx-btn-probe',
@@ -1238,7 +1184,7 @@ window.__ModuleLoader__.load({
               catBtn('tail', 'В хвосте (Lazy/Кратко)'),
               catBtn('held', 'Отложенные до /compact'),
               catBtn('builtin', 'Штатные DSH')),
-            inModal ? h('div', { className: 'psx-search-wrap', style: { maxWidth: '240px', marginLeft: 0 } },
+            h('div', { className: 'psx-search-wrap', style: { maxWidth: '240px', marginLeft: 0 } },
               h('input', {
                 className: 'psx-search-input',
                 type: 'text',
@@ -1253,7 +1199,7 @@ window.__ModuleLoader__.load({
                 tabIndex: modalSearch ? 0 : -1,
                 'aria-label': 'Очистить поиск',
                 onClick: () => setModalSearch(''),
-              }, '✕')) : null)),
+              }, '✕')))),
 
         ...(groupedSections.length > 0
           ? groupedSections.flatMap((sec, secIdx) => {
@@ -1288,7 +1234,7 @@ window.__ModuleLoader__.load({
                   className: 'psx-btn psx-btn-xs',
                   onClick: () => {
                     setKindFilter('all');
-                    if (inModal) setModalSearch('');
+                    setModalSearch('');
                   },
                 }, `Показать все (${items.length})`) : null))]));
     }
@@ -1399,7 +1345,7 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 className: 'psx-btn psx-btn-xs',
                 title: 'Открыть полную панель «Плагины проекта» для переключения наборов и режимов MCP',
-                onClick: () => UiStore.openProjectSetsPanel(ctx, 'sets'),
+                onClick: () => UiStore.openProjectSetsPanel(ctx),
               }, 'Плагины проекта ↗'),
               h('button', {
                 type: 'button',
@@ -1415,10 +1361,7 @@ window.__ModuleLoader__.load({
               key: `${target.sessionId || target.projectPath || 'preview'}:${reloadSeq}`,
               ctx,
               projectPath: target.projectPath,
-              liveSessions: [],
               activeSessionId: target.sessionId || '',
-              initialTitle: liveTitle,
-              inModal: true,
               busyRebuild,
               onRebuildCache: handleRebuild,
               onError: msg => setModalError(msg),
@@ -1690,7 +1633,7 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button',
             className: 'psx-btn psx-btn-xs',
-            onClick: () => UiStore.openProjectSetsPanel(ctx, 'all'),
+            onClick: () => UiStore.openProjectSetsPanel(ctx),
           }, 'Открыть панель «Плагины проекта» ↗')),
         err ? h('div', { className: 'psx-error' }, `⚠ ${err}`) : null,
         ...rows.map(r => h('div', { className: 'psx-settings-row', key: r.key },
@@ -1861,7 +1804,12 @@ window.__ModuleLoader__.load({
         url,
         headersText: formatKvLines(srvObj.headers, ': '),
         command,
-        argsText: Array.isArray(srvObj.args) ? srvObj.args.map(String).join('\n') : String(srvObj.args ?? ''),
+        argsText: Array.isArray(srvObj.args)
+          ? srvObj.args.map(a => {
+              const s = String(a);
+              return /[\s"']/.test(s) ? JSON.stringify(s) : s;
+            }).join('\n')
+          : String(srvObj.args ?? ''),
         envText: formatKvLines(srvObj.env, '='),
         cwd: String(srvObj.cwd ?? ''),
         mode,
@@ -2319,9 +2267,24 @@ window.__ModuleLoader__.load({
         '--dsh-brand-primary': pick('--dsw-alias-brand-primary'),
       };
 
+      const bodyEl = document.body;
       let isLight = false;
-      const dataTheme = String(rootEl.getAttribute('data-theme') || rootEl.getAttribute('data-color-mode') || '').toLowerCase();
-      if (dataTheme.includes('light')) {
+      const colorScheme = String(rootEl.style?.colorScheme || cs.colorScheme || '').trim().toLowerCase();
+      const dataTheme = String(
+        rootEl.getAttribute('data-theme')
+        || rootEl.getAttribute('data-color-mode')
+        || bodyEl?.getAttribute('data-theme')
+        || '',
+      ).toLowerCase();
+      if (colorScheme === 'light') {
+        isLight = true;
+      } else if (colorScheme === 'dark') {
+        isLight = false;
+      } else if (bodyEl && bodyEl.hasAttribute('data-ds-dark-theme')) {
+        isLight = false;
+      } else if (rootEl.hasAttribute('data-ds-theme-source') && bodyEl && !bodyEl.hasAttribute('data-ds-dark-theme')) {
+        isLight = true;
+      } else if (dataTheme.includes('light')) {
         isLight = true;
       } else if (dataTheme.includes('dark')) {
         isLight = false;
@@ -2374,6 +2337,9 @@ window.__ModuleLoader__.load({
       const storeDirsRef = useRef([]);
       const defaultMcpModeRef = useRef('brief');
       const iframeReadyRef = useRef(false);
+      const rpcSeqRef = useRef(0);
+      const latestInitSeqRef = useRef(0);
+      const bundleSeqRef = useRef(0);
 
       const syncThemeToIframe = useCallback(themeOverride => {
         const win = iframeRef.current?.contentWindow;
@@ -2385,6 +2351,7 @@ window.__ModuleLoader__.load({
       }, []);
 
       const loadBundle = useCallback(async (wantedLang, wantedTheme, signal) => {
+        const seq = ++bundleSeqRef.current;
         setBundleErr('');
         try {
           const res = await readWebviewBundle({
@@ -2392,7 +2359,7 @@ window.__ModuleLoader__.load({
             theme: wantedTheme || UiStore.getUi().panelTheme || 'dsh',
             signal,
           });
-          if (signal?.aborted) return;
+          if (signal?.aborted || seq !== bundleSeqRef.current) return;
           bundleLangRef.current = res.lang || wantedLang || 'ru';
           if (res.panelTheme) {
             UiStore.applyUiPrefs({ panelTheme: res.panelTheme });
@@ -2400,13 +2367,12 @@ window.__ModuleLoader__.load({
           iframeReadyRef.current = false;
           setBundleHtml(res.html || '');
         } catch (err) {
-          if (signal?.aborted || err?.name === 'AbortError') return;
+          if (signal?.aborted || err?.name === 'AbortError' || seq !== bundleSeqRef.current) return;
           setBundleErr(err instanceof Error ? err.message : String(err));
         }
       }, [ctx]);
 
       useEffect(() => {
-        UiStore.consumePendingPanelTab();
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         void loadBundle(activeLangOf(ctx), UiStore.getUi().panelTheme, ctrl?.signal);
         return () => ctrl?.abort();
@@ -2418,26 +2384,47 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (typeof document === 'undefined' || typeof MutationObserver !== 'function') return undefined;
-        const obs = new MutationObserver(() => syncThemeToIframe());
+        let rafId = null;
+        const scheduleSync = () => {
+          if (rafId !== null) return;
+          if (typeof requestAnimationFrame === 'function') {
+            rafId = requestAnimationFrame(() => {
+              rafId = null;
+              syncThemeToIframe();
+            });
+          } else {
+            syncThemeToIframe();
+          }
+        };
+        const obs = new MutationObserver(scheduleSync);
         obs.observe(document.documentElement, {
           attributes: true,
-          attributeFilter: ['class', 'style', 'data-theme', 'data-color-mode'],
+          attributeFilter: ['class', 'style', 'data-theme', 'data-color-mode', 'data-ds-theme-source'],
         });
+        if (document.body) {
+          obs.observe(document.body, {
+            attributes: true,
+            attributeFilter: ['class', 'style', 'data-theme', 'data-ds-dark-theme'],
+          });
+        }
+        const offTheme = typeof ctx?.on === 'function' ? ctx.on('theme/change', scheduleSync) : undefined;
         let mql = null;
-        const onMedia = () => syncThemeToIframe();
         if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
           try {
             mql = window.matchMedia('(prefers-color-scheme: light)');
-            mql.addEventListener?.('change', onMedia);
+            mql.addEventListener?.('change', scheduleSync);
           } catch {}
         }
         return () => {
           obs.disconnect();
-          try { mql?.removeEventListener?.('change', onMedia); } catch {}
+          try { offTheme?.(); } catch {}
+          if (rafId !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+          try { mql?.removeEventListener?.('change', scheduleSync); } catch {}
         };
-      }, [syncThemeToIframe]);
+      }, [ctx, syncThemeToIframe]);
 
       const dispatchRpc = useCallback(async message => {
+        const reqSeq = ++rpcSeqRef.current;
         const res = await sendWebviewRpc({
           message,
           lang: bundleLangRef.current,
@@ -2461,21 +2448,28 @@ window.__ModuleLoader__.load({
           customFoldersRef.current = next;
           writeStoredCustomFolders(next);
         }
-        if (res?.selectedProjectId !== undefined) {
+        const isStaleInit = reqSeq < latestInitSeqRef.current;
+        if (!isStaleInit && res?.selectedProjectId !== undefined) {
           selectedProjectIdRef.current = res.selectedProjectId;
         }
 
         const win = iframeRef.current?.contentWindow;
         for (const evPayload of res?.events ?? []) {
           if (evPayload?.command === 'init') {
+            if (reqSeq < latestInitSeqRef.current) continue;
+            latestInitSeqRef.current = reqSeq;
             iframeReadyRef.current = true;
             selectedProjectIdRef.current = evPayload.activeProjectId ?? '';
             activeProjectPathRef.current = evPayload.workspaceFolders?.[0]?.fsPath || '';
             liveSessionIdRef.current = evPayload.dshLiveSession?.sessionId || '';
-            storeDirsRef.current = (evPayload.connectedFolders?.globalPlugins || [])
-              .map(f => f?.path)
+            const connectedList = Array.isArray(evPayload.connectedFolders)
+              ? evPayload.connectedFolders
+              : (evPayload.connectedFolders?.globalPlugins || []);
+            storeDirsRef.current = connectedList
+              .filter(f => f && (f.category === 'plugins' || f.type === 'plugin' || f.kind === 'store'))
+              .map(f => f.path || f.physicalPath)
               .filter(Boolean);
-            defaultMcpModeRef.current = evPayload.dshDefaultMcpMode || 'brief';
+            defaultMcpModeRef.current = evPayload.dshStateInfo?.defaultMcpMode || evPayload.dshDefaultMcpMode || 'brief';
           }
           try {
             win?.postMessage({ __apmDshFromHost: true, payload: evPayload }, '*');
@@ -2542,8 +2536,12 @@ window.__ModuleLoader__.load({
             return;
           }
 
+          if (cmd === 'ready') {
+            syncThemeToIframe();
+          }
+
           if (cmd === 'switchAntigravityProject') {
-            userPickedProjectRef.current = Boolean(msg.projectId);
+            userPickedProjectRef.current = true;
             selectedProjectIdRef.current = msg.projectId ?? '';
           } else if (cmd === 'chooseCustomWorkspaceFolder') {
             userPickedProjectRef.current = true;
@@ -2578,8 +2576,8 @@ window.__ModuleLoader__.load({
           prevProject = nextProject;
           prevWorkspaces = nextWorkspaces;
           if (!iframeReadyRef.current) return;
-          if (!userPickedProjectRef.current && nextProject) {
-            selectedProjectIdRef.current = undefined;
+          if (!userPickedProjectRef.current) {
+            selectedProjectIdRef.current = nextProject ? undefined : '';
           }
           void dispatchRpc({ command: 'init' }).catch(() => {});
         };
@@ -2711,27 +2709,27 @@ window.__ModuleLoader__.load({
       }
 
       // 3. Lazy Chat Tools Modal (`shell.overlay`, returns null when closed)
+      let overlayDisposeFallback = null;
       const registerOverlayModal = () => {
-        let registeredDirect = false;
-        if (typeof ctx?.slots?.register === 'function') {
-          try {
-            ctx.slots.register(
-              { name: 'shell.overlay', id: 'project-sets-chat-tools-modal', order: 745 },
-              () => h(ChatToolsModal, { ctx }),
-            );
-            registeredDirect = true;
-          } catch (err) {
-            if (typeof ctx?.slots?.inject !== 'function') logWarn('shell.overlay register', err);
-          }
-        }
-        if (!registeredDirect && typeof ctx?.slots?.inject === 'function') {
+        if (typeof ctx?.slots?.inject === 'function') {
           try {
             ctx.slots.inject('shell.overlay', () => ctx.slots.register(
               { name: 'shell.overlay', id: 'project-sets-chat-tools-modal', order: 745 },
               () => h(ChatToolsModal, { ctx }),
             ));
+            return;
           } catch (err) {
-            logWarn('shell.overlay inject', err);
+            if (typeof ctx?.slots?.register !== 'function') logWarn('shell.overlay inject', err);
+          }
+        }
+        if (typeof ctx?.slots?.register === 'function') {
+          try {
+            overlayDisposeFallback = ctx.slots.register(
+              { name: 'shell.overlay', id: 'project-sets-chat-tools-modal', order: 745 },
+              () => h(ChatToolsModal, { ctx }),
+            );
+          } catch (err) {
+            logWarn('shell.overlay register', err);
           }
         }
       };
@@ -2841,30 +2839,62 @@ window.__ModuleLoader__.load({
       }
 
       // 6. Native SSOT subscription (`uiSession.sessionStatus`) to refresh the active chat badge
-      // right after a turn/compaction finishes (0 polling, 0 DOM scanning)
-      const statusStore = service(ctx, 'uiSession')?.sessionStatus;
-      let unsubStatus = null;
-      if (typeof statusStore?.subscribe === 'function') {
-        let wasRunningSid = '';
+      // right after a turn/compaction finishes (0 polling, 0 DOM scanning).
+      // Supports both DSH v0.3.0-rc.2+ (`@deepseek-ai/dsh-client-ui-session-status` dotted service)
+      // and legacy `uiSession.sessionStatus` field without triggering uninjected Cordis Proxy traps.
+      let statusAttached = false;
+      let unsubStatusFallback = null;
+      const registerSessionStatusOn = (scopeCtx, statusStore) => {
+        if (!statusStore || typeof statusStore.subscribe !== 'function' || statusAttached) return false;
         try {
-          unsubStatus = statusStore.subscribe(() => {
-            try {
-              if (!UiStore.getUi().showLiveIndicators) return;
-              const sid = UiStore.getActiveBadge()?.sessionId || currentSessionId(ctx) || '';
-              if (!sid) return;
-              const snap = statusStore.getSnapshot?.();
-              const entry = snap instanceof Map ? snap.get(sid) : undefined;
-              const running = Boolean(entry?.running);
-              if (running) {
-                wasRunningSid = sid;
-              } else if (wasRunningSid === sid) {
-                wasRunningSid = '';
-                UiStore.refreshActiveBadge(sid);
+          const mount = () => {
+            psxSessionStatusStoreRef.current = statusStore;
+            let wasRunningSid = '';
+            const unsub = statusStore.subscribe(() => {
+              try {
+                if (!UiStore.getUi().showLiveIndicators) return;
+                const sid = currentSessionId(ctx) || UiStore.getActiveBadge()?.sessionId || '';
+                if (!sid) return;
+                const snap = statusStore.getSnapshot?.();
+                const entry = snap instanceof Map ? snap.get(sid) : undefined;
+                const running = Boolean(entry?.running);
+                if (running) {
+                  wasRunningSid = sid;
+                } else if (wasRunningSid === sid) {
+                  wasRunningSid = '';
+                  UiStore.refreshActiveBadge(sid);
+                }
+              } catch {}
+            });
+            statusAttached = true;
+            return () => {
+              statusAttached = false;
+              if (psxSessionStatusStoreRef.current === statusStore) {
+                psxSessionStatusStoreRef.current = null;
               }
-            } catch {}
-          });
+              try { unsub?.(); } catch {}
+            };
+          };
+          if (typeof scopeCtx?.effect === 'function') {
+            scopeCtx.effect(mount, 'project-sets: uiSession.sessionStatus');
+          } else {
+            unsubStatusFallback = mount();
+          }
+          return true;
         } catch (err) {
           logWarn('uiSession.sessionStatus.subscribe', err);
+          return false;
+        }
+      };
+
+      if (!registerSessionStatusOn(ctx, sessionStatusOf(ctx)) && typeof ctx?.inject === 'function') {
+        try {
+          ctx.inject(['uiSession.sessionStatus'], scope => {
+            const store = sessionStatusOf(scope);
+            if (store) registerSessionStatusOn(scope, store);
+          });
+        } catch (err) {
+          logWarn('ctx.inject(uiSession.sessionStatus)', err);
         }
       }
 
@@ -2879,13 +2909,19 @@ window.__ModuleLoader__.load({
 
       if (typeof ctx?.effect === 'function') {
         ctx.effect(() => () => {
-          if (typeof unsubStatus === 'function') {
-            try { unsubStatus(); } catch {}
+          if (typeof overlayDisposeFallback === 'function') {
+            try { overlayDisposeFallback(); } catch {}
+            overlayDisposeFallback = null;
+          }
+          if (typeof unsubStatusFallback === 'function') {
+            try { unsubStatusFallback(); } catch {}
+            unsubStatusFallback = null;
           }
           if (onStorage && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
             try { window.removeEventListener('storage', onStorage); } catch {}
           }
           psxContextMenuAttachedRef.current = false;
+          psxSessionStatusStoreRef.current = null;
           UiStore.reset();
         }, 'project-sets: client ui lifecycle');
       }

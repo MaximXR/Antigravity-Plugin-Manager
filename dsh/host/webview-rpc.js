@@ -7,22 +7,20 @@
  * or metadata edit immediately reconciles live DSH chats & `SharedMcpPool`.
  */
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { sourceMismatch } from './catalog.js';
+import { sourceMismatch, writeSetMcpConfigMode } from './catalog.js';
 import { harnessHomeOf } from './profile.js';
-import { readRequestBody, runFolderPicker } from './routes.js';
-import { canonical, fileCacheKey, invalidateJsonCache, messageOf } from './util.js';
+import { canonical, fileCacheKey, invalidateJsonCache, messageOf, readRequestBody, runFolderPicker } from './util.js';
 import { loadSharedModule, resolveSharedRoot } from './vendor.js';
 
 function getSharedServices() {
   const fsUtils = loadSharedModule(join('services', 'fsUtils.js'));
+  const hostController = loadSharedModule(join('services', 'hostController.js'));
   const dshAdapter = loadSharedModule(join('services', 'dshAdapter.js'));
   const actions = loadSharedModule(join('services', 'actions.js'));
-  const updater = loadSharedModule(join('services', 'updater.js'));
   const vscodeShim = loadSharedModule(join('services', 'vscodeShim.js'));
-  const translationsMod = loadSharedModule(join('locales', 'translations.js'));
-  return { fsUtils, dshAdapter, actions, updater, vscodeShim, translations: translationsMod?.translations || {} };
+  return { fsUtils, hostController, dshAdapter, actions, vscodeShim };
 }
 
 function explicitPathsForManager(manager) {
@@ -32,6 +30,7 @@ function explicitPathsForManager(manager) {
     stateDir: manager.settings.state?.dir,
     sourcesFile: manager.settings.sourcesFile,
     globalFile: manager.settings.globalFile,
+    manifestName: manager.settings.manifestName,
   };
 }
 
@@ -41,11 +40,21 @@ function explicitPathsForManager(manager) {
  * so zero shell metacharacter injection is possible.
  */
 function openLocalTargetOnHost(targetPath, revealOnly = false) {
-  if (process.platform !== 'win32' || typeof targetPath !== 'string' || !targetPath.trim()) return;
+  if (typeof targetPath !== 'string' || !targetPath.trim()) return;
   const resolved = resolve(targetPath.trim());
   if (!existsSync(resolved)) return;
   try {
     const info = statSync(resolved);
+    if (process.platform === 'darwin') {
+      const args = (revealOnly && info.isFile()) ? ['-R', resolved] : [resolved];
+      execFile('open', args, { shell: false }, () => {});
+      return;
+    }
+    if (process.platform !== 'win32') {
+      const linuxTarget = (revealOnly && info.isFile()) ? dirname(resolved) : resolved;
+      execFile('xdg-open', [linuxTarget], { shell: false }, () => {});
+      return;
+    }
     if (revealOnly && info.isFile()) {
       execFile('explorer.exe', [`/select,${resolved}`], { shell: false, windowsHide: false }, () => {});
       return;
@@ -70,7 +79,7 @@ function openLocalTargetOnHost(targetPath, revealOnly = false) {
 }
 
 function openExternalHttpUrlOnHost(rawUrl) {
-  if (process.platform !== 'win32' || typeof rawUrl !== 'string' || !rawUrl.trim()) return;
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return;
   let parsed;
   try {
     parsed = new URL(rawUrl.trim());
@@ -79,6 +88,14 @@ function openExternalHttpUrlOnHost(rawUrl) {
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return;
   try {
+    if (process.platform === 'darwin') {
+      execFile('open', [parsed.href], { shell: false }, () => {});
+      return;
+    }
+    if (process.platform !== 'win32') {
+      execFile('xdg-open', [parsed.href], { shell: false }, () => {});
+      return;
+    }
     execFile(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', 'Start-Process $env:APM_OPEN_URL'],
@@ -98,7 +115,7 @@ function openExternalHttpUrlOnHost(rawUrl) {
  * Build hydrated HTML string for `<iframe srcDoc={html}>` inside DSH's `main` panel.
  */
 export function buildHydratedDshWebviewBundle(manager, { lang = 'ru', theme = '' } = {}) {
-  const { fsUtils, translations } = getSharedServices();
+  const { hostController } = getSharedServices();
   const sharedRoot = resolveSharedRoot();
   const webviewDir = join(sharedRoot, 'webview');
 
@@ -108,24 +125,7 @@ export function buildHydratedDshWebviewBundle(manager, { lang = 'ru', theme = ''
     ? theme
     : (globalCfg.ui?.panelTheme === 'native' ? 'native' : 'dsh');
 
-  let html = readFileSync(join(webviewDir, 'index.html'), 'utf8');
-  const css = readFileSync(join(webviewDir, 'style.css'), 'utf8');
-  const js = fsUtils.getWebviewScript(webviewDir);
-
-  html = fsUtils.hydrateWebviewHtml(html, activeLang, activeLang);
-  if (panelTheme === 'dsh') {
-    html = html.replace('<html ', '<html data-dsh-theme="dsh" ');
-  } else {
-    html = html.replace('<html ', '<html data-dsh-theme="native" ');
-  }
-
-  const dict = translations[activeLang] || translations.ru || translations.en || {};
-
-  const bridgeScript = `
-<script>
-window.LANG = ${JSON.stringify(activeLang)};
-window.I18N = ${JSON.stringify(dict)};
-window.IS_DSH_PLUGIN_HOST = true;
+  const extraBridgeScript = `window.IS_DSH_PLUGIN_HOST = true;
 window.DSH_PANEL_THEME = ${JSON.stringify(panelTheme)};
 (function() {
   const listeners = [];
@@ -144,6 +144,7 @@ window.DSH_PANEL_THEME = ${JSON.stringify(panelTheme)};
     return window.desktopApi;
   };
   window.addEventListener('message', function(ev) {
+    if (ev && ev.source && ev.source !== window.parent) return;
     const data = ev && ev.data;
     if (!data || typeof data !== 'object') return;
     if (data.__apmDshThemeSync) {
@@ -157,6 +158,7 @@ window.DSH_PANEL_THEME = ${JSON.stringify(panelTheme)};
         else root.removeAttribute('data-dsh-light');
         Object.keys(data.vars).forEach(function(k) {
           if (data.vars[k]) root.style.setProperty(k, data.vars[k]);
+          else root.style.removeProperty(k);
         });
       } else {
         root.style.colorScheme = 'dark';
@@ -173,12 +175,15 @@ window.DSH_PANEL_THEME = ${JSON.stringify(panelTheme)};
       }
     }
   });
-})();
-</script>
-`;
+})();`;
 
-  html = html.replace('<!-- INJECT_STYLE -->', `<style>\n${css}\n</style>`);
-  html = html.replace('<!-- INJECT_SCRIPT -->', `${bridgeScript}\n<script>\n${js}\n</script>`);
+  const html = hostController.composeHydratedWebviewHtml({
+    webviewDir,
+    lang: activeLang,
+    configLang: activeLang,
+    htmlTransform: h => h.replace('<html ', `<html data-dsh-theme="${panelTheme}" `),
+    extraBridgeScript,
+  });
 
   return {
     ok: true,
@@ -192,12 +197,12 @@ window.DSH_PANEL_THEME = ${JSON.stringify(panelTheme)};
  * Assemble the `init` payload expected by `webview/js/ipc.js`, enriched with live DSH
  * workspaces, live chat pending cache counters, and `SharedMcpPool` server statuses.
  */
-export function buildDshWebviewInitPayload(manager, options = {}) {
+export function buildDshWebviewInitPayload(manager, options = {}, precomputedShared = undefined) {
   const { fsUtils, dshAdapter } = getSharedServices();
   fsUtils.setRuntimeTarget('dsh');
 
   const explicitPaths = explicitPathsForManager(manager);
-  const snap = manager.snapshot();
+  const snap = manager.snapshot(precomputedShared);
 
   const knownProjects = [];
   const seenPaths = new Set();
@@ -305,7 +310,7 @@ export async function handleWebviewBundleRoute(manager, request, response) {
 }
 
 export async function handleWebviewRpcRoute(manager, request, response) {
-  const { fsUtils, dshAdapter, actions, updater, vscodeShim } = getSharedServices();
+  const { fsUtils, hostController, dshAdapter, actions, vscodeShim } = getSharedServices();
   const explicitPaths = explicitPathsForManager(manager);
 
   try {
@@ -314,7 +319,7 @@ export async function handleWebviewRpcRoute(manager, request, response) {
     const cmd = String(message.command || '');
     const lang = body?.lang === 'en' ? 'en' : 'ru';
     const clientWorkspaces = Array.isArray(body?.clientWorkspaces) ? body.clientWorkspaces : [];
-    const customFolders = Array.isArray(body?.customFolders) ? body.customFolders : [];
+    let activeCustomFolders = Array.isArray(body?.customFolders) ? [...body.customFolders] : [];
     let selectedProjectId = body?.selectedProjectId;
     const activeProjectPath = typeof body?.activeProjectPath === 'string' ? body.activeProjectPath : '';
     const activeSessionId = typeof body?.activeSessionId === 'string' ? body.activeSessionId : '';
@@ -346,52 +351,43 @@ export async function handleWebviewRpcRoute(manager, request, response) {
 
     const syncAfterDiskMutation = async (force = false) => {
       invalidateJsonCache();
-      await manager.rescan({ force });
+      return manager.rescan({ force });
+    };
+
+    const buildCurrentInit = (shared = undefined) => buildDshWebviewInitPayload(
+      manager,
+      {
+        clientWorkspaces,
+        customFolders: activeCustomFolders,
+        selectedProjectId,
+        activeProjectPath,
+        activeSessionId,
+      },
+      shared,
+    );
+    const pushInit = (shared = undefined) => {
+      events.push(buildCurrentInit(shared));
     };
 
     switch (cmd) {
-      case 'clientError': {
-        manager.ctx?.logger?.warn?.(`[project-sets webview] ${message.error || ''}`);
-        return manager.send(response, 200, { ok: true, events: [] });
-      }
-
       case 'init':
       case 'ready':
       case 'refreshAntigravityProjects': {
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
+        pushInit();
         break;
       }
 
-      case 'refresh':
-      case 'dshRescan': {
-        await syncAfterDiskMutation(true);
+      case 'refresh': {
+        const shared = await syncAfterDiskMutation(true);
         events.push({ command: 'syncStatus', state: 'synced', etaMs: 0, skillsCount: 0 });
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
+        pushInit(shared);
         break;
       }
 
       case 'switchAntigravityProject': {
         selectedProjectId = message.projectId ?? '';
         extraMeta.selectedProjectId = selectedProjectId;
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
+        pushInit();
         break;
       }
 
@@ -399,56 +395,40 @@ export async function handleWebviewRpcRoute(manager, request, response) {
         const picked = await runFolderPicker(manager.settings.allowFolderPicker);
         const folderPath = picked.payload?.ok && picked.payload?.path ? canonical(picked.payload.path) : '';
         if (folderPath && existsSync(folderPath)) {
-          if (!customFolders.some(p => canonical(p).toLowerCase() === folderPath.toLowerCase())) {
-            customFolders.push(folderPath);
+          if (!activeCustomFolders.some(p => canonical(p).toLowerCase() === folderPath.toLowerCase())) {
+            activeCustomFolders.push(folderPath);
           }
           selectedProjectId = `custom:${folderPath.toLowerCase()}`;
           extraMeta.addedCustomFolder = folderPath;
           extraMeta.selectedProjectId = selectedProjectId;
         }
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
+        pushInit();
         break;
       }
 
       case 'removeCustomWorkspaceFolder':
       case 'removeCustomFolder': {
         const folderToRemove = message.folderPath || message.path || '';
-        const filteredCustom = folderToRemove
-          ? customFolders.filter(p => canonical(p).toLowerCase() !== canonical(folderToRemove).toLowerCase())
-          : customFolders;
+        if (folderToRemove) {
+          const canonTarget = canonical(folderToRemove).toLowerCase();
+          activeCustomFolders = activeCustomFolders.filter(p => canonical(p).toLowerCase() !== canonTarget);
+        }
         selectedProjectId = undefined;
         extraMeta.removedCustomFolder = folderToRemove;
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders: filteredCustom,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
+        pushInit();
         break;
       }
 
       case 'togglePluginGlobal': {
         const known = manager.setById(message.id);
         const setId = known ? known.id : String(message.id || '').trim();
+        let shared;
         if (setId) {
           manager.writeGlobal('set', setId, Boolean(message.enable));
-          await manager.rescan();
+          shared = await manager.rescan();
         }
         events.push({ command: 'syncStatus', state: 'synced', etaMs: 0, skillsCount: 0 });
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
+        pushInit(shared);
         break;
       }
 
@@ -462,14 +442,8 @@ export async function handleWebviewRpcRoute(manager, request, response) {
         for (const root of roots) {
           manager.writeManifest(canonical(root), 'set', setId, triVal);
         }
-        await manager.rescan();
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
+        const shared = await manager.rescan();
+        pushInit(shared);
         break;
       }
 
@@ -477,17 +451,12 @@ export async function handleWebviewRpcRoute(manager, request, response) {
         const rawSkill = String(message.altName || message.id || '').trim();
         const inv = manager.skillInventory().find(r => r.name.toLowerCase() === rawSkill.toLowerCase());
         const skillId = inv ? inv.name : rawSkill;
+        let shared;
         if (skillId) {
           manager.writeGlobal('skill', skillId, Boolean(message.enable));
-          await manager.rescan();
+          shared = await manager.rescan();
         }
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
+        pushInit(shared);
         break;
       }
 
@@ -501,14 +470,8 @@ export async function handleWebviewRpcRoute(manager, request, response) {
         for (const root of roots) {
           manager.writeManifest(canonical(root), 'skill', skillId, triVal);
         }
-        await manager.rescan();
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
+        const shared = await manager.rescan();
+        pushInit(shared);
         break;
       }
 
@@ -520,52 +483,49 @@ export async function handleWebviewRpcRoute(manager, request, response) {
         } else {
           manager.skillCache.clear();
         }
-        await syncAfterDiskMutation(false);
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
+        const shared = await syncAfterDiskMutation(false);
+        pushInit(shared);
         break;
       }
 
       case 'setDshMcpMode': {
         const root = currentRoots[0] || null;
-        dshAdapter.writeDshMcpMode({
-          scope: message.scope,
-          wsRoot: root,
-          setId: message.setId,
-          mode: message.mode,
-          writeToFile: Boolean(message.writeToFile),
-          physicalPath: message.physicalPath,
-          mcpConfigFile: message.mcpConfigFile,
-          explicitPaths,
-        });
-        await syncAfterDiskMutation(false);
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
+        if (message.writeToFile) {
+          const known = message.setId ? manager.setById(message.setId) : undefined;
+          const setDir = message.physicalPath || known?.path;
+          const cfgFile = message.mcpConfigFile || known?.mcpConfigFile;
+          if (!setDir) throw new Error('Папка набора не найдена на диске.');
+          writeSetMcpConfigMode(setDir, cfgFile, message.mode);
+        } else if (message.scope === 'default') {
+          manager.writeDefaultMcpMode(message.mode);
+        } else if (message.scope === 'global') {
+          const known = message.setId ? manager.setById(message.setId) : undefined;
+          manager.writeMcpMode('global', null, known ? known.id : message.setId, message.mode);
+        } else {
+          if (!root) throw new Error('Рабочая папка проекта не выбрана.');
+          const known = message.setId ? manager.setById(message.setId) : undefined;
+          manager.writeMcpMode('project', canonical(root), known ? known.id : message.setId, message.mode);
+        }
+        const shared = await syncAfterDiskMutation(false);
+        pushInit(shared);
         break;
       }
 
       case 'setDshSourceNewStatus': {
+        let shared;
         if (message.folderPath) {
-          dshAdapter.setDshSourceNewStatus(message.folderPath, message.enableNew, explicitPaths);
-          await syncAfterDiskMutation(false);
+          const canonTarget = canonical(message.folderPath);
+          const current = manager.readSources().sources;
+          const target = current.find(row => row.path.toLowerCase() === canonTarget.toLowerCase());
+          if (target) {
+            const nextVal = message.enableNew === null || message.enableNew === undefined
+              ? undefined
+              : Boolean(message.enableNew);
+            manager.writeSources(current.map(row => (row === target ? { ...row, newStatus: nextVal } : row)));
+            shared = await syncAfterDiskMutation(false);
+          }
         }
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
+        pushInit(shared);
         break;
       }
 
@@ -579,6 +539,7 @@ export async function handleWebviewRpcRoute(manager, request, response) {
             folderPath = picked.payload.path;
           }
         }
+        let shared;
         if (folderPath && existsSync(folderPath)) {
           const canonFolder = canonical(folderPath);
           const kind = configType === 'skills' || configType === 'skill' ? 'skills' : 'store';
@@ -586,309 +547,125 @@ export async function handleWebviewRpcRoute(manager, request, response) {
           if (mismatch) {
             events.push({ command: 'error', message: mismatch });
           } else {
-            dshAdapter.addDshSourceFolder(canonFolder, configType, explicitPaths);
-            await syncAfterDiskMutation(false);
+            const current = manager.readSources().sources.filter(
+              row => row.path.toLowerCase() !== canonFolder.toLowerCase(),
+            );
+            manager.writeSources([...current, { path: canonFolder, kind }]);
+            shared = await syncAfterDiskMutation(false);
           }
         }
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
+        pushInit(shared);
         break;
       }
 
       case 'disconnectFolder': {
         const configuredPath = message.configuredPath || message.folderPath || message.path || '';
+        let shared;
         if (configuredPath) {
-          dshAdapter.removeDshSourceFolder(configuredPath, explicitPaths);
-          await syncAfterDiskMutation(false);
+          const canonTarget = canonical(configuredPath).toLowerCase();
+          const current = manager.readSources().sources.filter(
+            row => row.path.toLowerCase() !== canonTarget && row.path.toLowerCase() !== String(configuredPath).trim().toLowerCase(),
+          );
+          manager.writeSources(current);
+          shared = await syncAfterDiskMutation(false);
         }
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
+        pushInit(shared);
         break;
       }
 
       case 'replaceConnectedFolder': {
         const oldPath = message.oldPath || '';
+        let shared;
         if (oldPath) {
           const picked = await runFolderPicker(manager.settings.allowFolderPicker);
           if (picked.payload?.ok && picked.payload?.path && existsSync(picked.payload.path)) {
-            dshAdapter.replaceDshSourceFolder(oldPath, picked.payload.path, explicitPaths);
-            await syncAfterDiskMutation(false);
+            const canonNew = canonical(picked.payload.path);
+            const canonOld = canonical(oldPath).toLowerCase();
+            const current = manager.readSources().sources;
+            const existingRow = current.find(
+              row => row.path.toLowerCase() === canonOld || row.path.toLowerCase() === String(oldPath).trim().toLowerCase(),
+            );
+            const kind = existingRow ? existingRow.kind : 'store';
+            const mismatch = sourceMismatch(canonNew, kind);
+            if (mismatch) {
+              events.push({ command: 'error', message: mismatch });
+            } else {
+              const nextRows = current.map(row => (row === existingRow ? { ...row, path: canonNew } : row));
+              manager.writeSources(nextRows);
+              shared = await syncAfterDiskMutation(false);
+            }
           }
         }
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
+        pushInit(shared);
         break;
       }
 
       case 'createItem': {
+        if (message.category === 'workflow') {
+          throw new Error(lang === 'en'
+            ? 'Workflows are not supported in DeepSeek Harness.'
+            : 'Сценарии (Workflows) не поддерживаются в среде DeepSeek Harness.');
+        }
         const sources = manager.readSources().sources;
-        const firstStore = sources.find(s => s.kind === 'store')?.path || fsUtils.getActivePluginsPath();
-        const firstSkillRoot = sources.find(s => s.kind === 'skills')?.path || fsUtils.getActiveSkillsPath();
+        const firstStore = sources.find(s => s.kind === 'store')?.path || '';
+        const firstSkillRoot = sources.find(s => s.kind === 'skills')?.path || '';
+        if (message.targetType === 'global') {
+          if (message.category === 'plugin' && !firstStore) {
+            throw new Error(lang === 'en'
+              ? 'Connect a DSH plugins library folder first.'
+              : 'Сначала подключите папку-хранилище плагинов DSH.');
+          }
+          if (message.category === 'skill' && !firstSkillRoot) {
+            throw new Error(lang === 'en'
+              ? 'Connect a DSH skills library folder first.'
+              : 'Сначала подключите папку навыков DSH.');
+          }
+        }
+        if (message.targetType === 'workspace' && message.category !== 'rule') {
+          throw new Error(lang === 'en'
+            ? 'In DeepSeek Harness, plugins and skills live in connected DSH libraries.'
+            : 'В DeepSeek Harness плагины и навыки создаются в подключённых библиотеках DSH.');
+        }
         await actions.createItem({
           ...message,
           activePluginsPath: firstStore,
           activeSkillsPath: firstSkillRoot,
-          activeWorkflowsPath: fsUtils.getActiveWorkflowsPath(),
+          activeWorkflowsPath: '',
         }, lang);
-        await syncAfterDiskMutation(true);
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
+        const shared = await syncAfterDiskMutation(true);
+        pushInit(shared);
         break;
       }
 
       case 'deleteItem': {
         const sources = manager.readSources().sources;
-        const firstSkillRoot = sources.find(s => s.kind === 'skills')?.path || fsUtils.getActiveSkillsPath();
-        await actions.deleteItem(
+        const firstSkillRoot = sources.find(s => s.kind === 'skills')?.path || '';
+        if (message.moveSkillsTo === 'global' && !firstSkillRoot) {
+          throw new Error(lang === 'en'
+            ? 'No DSH skills library connected to rescue nested skills.'
+            : 'Не подключена библиотека навыков DSH для переноса вложенных навыков.');
+        }
+        if (message.moveSkillsTo === 'workspace') {
+          throw new Error(lang === 'en'
+            ? 'Workspace .agents/skills is not scanned by DeepSeek Harness; rescue to a DSH skills library instead.'
+            : 'Папка .agents/skills не сканируется DeepSeek Harness; используйте библиотеку навыков DSH.');
+        }
+        const delId = message.itemId || message.id;
+        const deleted = await actions.deleteItem(
           message.category,
-          message.id,
-          message.displayName || message.id,
+          delId,
+          message.displayName || delId,
           message.physicalPath,
           lang,
           firstSkillRoot,
+          {
+            confirmed: Boolean(message.confirmed),
+            moveSkillsTo: message.moveSkillsTo || null,
+            workspaceRoot: currentRoots[0] || null,
+          },
         );
-        await syncAfterDiskMutation(true);
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
-        break;
-      }
-
-      case 'requestMove':
-      case 'requestMoveTargets': {
-        if (message.targetDir && message.physicalPath) {
-          const moveRes = await actions.moveItem(message.physicalPath, message.targetDir, {
-            lang,
-            overwrite: Boolean(message.overwrite),
-            category: message.category,
-            itemId: message.itemId,
-            enableInWorkspaceRoot: message.enableInWorkspaceRoot,
-          });
-          if (!moveRes.success) {
-            if (moveRes.conflict) {
-              events.push({
-                command: 'moveConflict',
-                conflict: true,
-                message: moveRes.message,
-                filename: moveRes.filename,
-                targetPath: moveRes.targetPath,
-              });
-              return manager.send(response, 200, { ok: true, events });
-            }
-            events.push({ command: 'error', message: moveRes.message || 'Cannot move resource' });
-          } else {
-            await syncAfterDiskMutation(true);
-            events.push({ command: 'moveComplete', filename: moveRes.filename });
-          }
-          events.push(buildDshWebviewInitPayload(manager, {
-            clientWorkspaces,
-            customFolders,
-            selectedProjectId,
-            activeProjectPath,
-            activeSessionId,
-          }));
-        } else {
-          const targetRes = fsUtils.getMoveDestinations(
-            { ...message, explicitDshPaths: explicitPaths },
-            currentRoots,
-            lang,
-          );
-          if (!targetRes.success && targetRes.isProtected) {
-            events.push({ command: 'error', message: targetRes.message });
-          } else {
-            events.push({ command: 'moveTargetsResponse', data: targetRes });
-          }
-        }
-        break;
-      }
-
-      case 'chooseCustomMoveFolder': {
-        const picked = await runFolderPicker(manager.settings.allowFolderPicker);
-        if (picked.payload?.ok && picked.payload?.path) {
-          events.push({
-            command: 'customMoveFolderChosen',
-            folderPath: canonical(picked.payload.path),
-          });
-        }
-        break;
-      }
-
-      case 'executeMove':
-      case 'moveItem': {
-        if (message.targetDir && message.physicalPath) {
-          const moveRes = await actions.moveItem(message.physicalPath, message.targetDir, {
-            lang,
-            overwrite: Boolean(message.overwrite),
-            category: message.category,
-            itemId: message.itemId,
-            enableInWorkspaceRoot: message.enableInWorkspaceRoot,
-          });
-          if (!moveRes.success) {
-            if (moveRes.conflict) {
-              events.push({
-                command: 'moveConflict',
-                conflict: true,
-                message: moveRes.message,
-                filename: moveRes.filename,
-                targetPath: moveRes.targetPath,
-              });
-              return manager.send(response, 200, { ok: true, events });
-            }
-            events.push({ command: 'error', message: moveRes.message || 'Failed to move resource' });
-          } else {
-            await syncAfterDiskMutation(true);
-            events.push({ command: 'moveComplete', filename: moveRes.filename });
-          }
-        }
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
-        break;
-      }
-
-      case 'savePluginMetadata': {
-        if (message.physicalPath) {
-          await actions.savePluginMetadata(message.physicalPath, message.metadata || {}, lang);
-          await syncAfterDiskMutation(false);
-        }
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
-        break;
-      }
-
-      case 'editPluginMetadata': {
-        const val = message.value !== undefined ? message.value : message.currentValue;
-        if (message.physicalPath) {
-          fsUtils.writePluginMetaField(message.physicalPath, message.field, val);
-          await syncAfterDiskMutation(false);
-        }
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
-        break;
-      }
-
-      case 'checkUpdates': {
-        const data = buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        });
-        const results = await updater.checkAllUpdates((data.plugins || []).filter(p => !p.isBuiltin), lang);
-        const updatesMap = {};
-        for (const u of results || []) {
-          if (u && u.id) updatesMap[u.id] = u;
-        }
-        events.push({
-          command: 'updatesChecked',
-          results,
-          updatesState: { results: updatesMap, lastChecked: Date.now() },
-          hasUpdates: (results || []).some(u => u && u.hasUpdate),
-        });
-        break;
-      }
-
-      case 'updatePlugin': {
-        const result = await updater.updatePlugin(message.pluginId, message.physicalPath, progress => {
-          events.push({
-            command: 'updateProgress',
-            pluginId: message.pluginId,
-            message: progress?.detail || progress?.message || '',
-            ...progress,
-          });
-        });
-        await syncAfterDiskMutation(true);
-        if (result?.success) {
-          events.push({ command: 'pluginUpdated', pluginId: message.pluginId, message: result.message });
-        } else {
-          events.push({ command: 'updateFailed', pluginId: message.pluginId, error: result?.message || 'Update failed' });
-        }
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
-        break;
-      }
-
-      case 'dshRestartMcp': {
-        const target = typeof message.server === 'string' && message.server.trim() ? message.server.trim() : undefined;
-        const results = await manager.mcpPool.restart(target);
-        extraMeta.mcpRestartResults = results;
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
-        break;
-      }
-
-      case 'dshRebuildCache': {
-        const wantedSid = typeof message.sessionId === 'string' && message.sessionId.trim()
-          ? message.sessionId.trim()
-          : activeSessionId;
-        const wantedProj = currentRoots[0] || '';
-        let rebuiltCount = 0;
-        for (const state of manager.agents.values()) {
-          if (wantedSid ? state.sessionId !== wantedSid : (wantedProj && state.project.toLowerCase() !== wantedProj.toLowerCase())) {
-            continue;
-          }
-          if (!state.router || state.unmounted) continue;
-          state.router.unlockForRebuild('manual');
-          await manager.queueSync(state.sessionId, () => manager.syncAgent(state.agent, { force: true }));
-          rebuiltCount += 1;
-        }
-        extraMeta.rebuiltCount = rebuiltCount;
-        events.push(buildDshWebviewInitPayload(manager, {
-          clientWorkspaces,
-          customFolders,
-          selectedProjectId,
-          activeProjectPath,
-          activeSessionId,
-        }));
+        const shared = deleted ? await syncAfterDiskMutation(true) : undefined;
+        pushInit(shared);
         break;
       }
 
@@ -899,88 +676,52 @@ export async function handleWebviewRpcRoute(manager, request, response) {
         break;
       }
 
-      case 'changeLanguage': {
-        extraMeta.reloadLang = message.language === 'en' ? 'en' : 'ru';
+      case 'dshRestartMcp': {
+        const target = typeof message.server === 'string' && message.server.trim() ? message.server.trim() : undefined;
+        const results = await manager.mcpPool.restart(target);
+        extraMeta.mcpRestartResults = results;
+        pushInit();
         break;
       }
 
-      // ── Local OS Explorer / File / Browser Openers ──
-      case 'openItemFolder': {
-        if (message.physicalPath) openLocalTargetOnHost(message.physicalPath, true);
-        break;
-      }
-      case 'openFolder': {
-        const folder = message.folderPath || message.path;
-        if (folder) openLocalTargetOnHost(folder, false);
-        break;
-      }
-      case 'openActive':
-      case 'openActiveFolder':
-      case 'openActivePluginsFolder':
-      case 'openActiveSkills':
-      case 'openActiveSkillsFolder': {
-        if (explicitPaths.stateDir) {
-          if (!existsSync(explicitPaths.stateDir)) mkdirSync(explicitPaths.stateDir, { recursive: true });
-          openLocalTargetOnHost(explicitPaths.stateDir, false);
+      default: {
+        let lastShared;
+        const commonOut = await hostController.dispatchCommonWebviewCommand(message, {
+          target: 'dsh',
+          readOnly: false,
+          lang,
+          workspaceRoots: currentRoots,
+          explicitDshPaths: explicitPaths,
+          deferUpdateInit: true,
+          sendEvent: ev => events.push(ev),
+          refreshState: async ({ immediate = false, skipFlush = false, emitBeforeInit = null, deferInitToCaller = false } = {}) => {
+            lastShared = skipFlush ? undefined : await syncAfterDiskMutation(Boolean(immediate));
+            if (emitBeforeInit) events.push(emitBeforeInit);
+            if (!deferInitToCaller) pushInit(lastShared);
+          },
+          collectPluginsForUpdates: () => (buildCurrentInit(lastShared).plugins || []).filter(p => !p.isBuiltin),
+          afterPluginUpdated: () => pushInit(lastShared),
+          pickFolder: async () => {
+            const picked = await runFolderPicker(manager.settings.allowFolderPicker);
+            return (picked.payload?.ok && picked.payload?.path) ? canonical(picked.payload.path) : null;
+          },
+          openFolder: (dirPath, { revealItem } = {}) => openLocalTargetOnHost(dirPath, Boolean(revealItem)),
+          openFile: filePath => {
+            if (filePath && existsSync(filePath)) openLocalTargetOnHost(filePath, false);
+          },
+          openExternalUrl: url => openExternalHttpUrlOnHost(url),
+          ensureFileBeforeOpen: (kind, filePath, root) => {
+            if (existsSync(filePath)) return;
+            if (kind === 'global') manager.writeGlobal('set', '__noop__', null);
+            else if (kind === 'manifest' && root) manager.writeManifest(root, 'set', '__noop__', null);
+            else if (kind === 'sources') manager.writeSources(manager.readSources().sources);
+          },
+        });
+        if (commonOut?.shortCircuit) {
+          return manager.send(response, 200, { ok: true, events });
         }
         break;
       }
-      case 'openAgentsFolder':
-      case 'openProjectAgentsFolder': {
-        const root = currentRoots[0];
-        if (root) {
-          const dshDir = join(root, '.dsh');
-          if (!existsSync(dshDir)) mkdirSync(dshDir, { recursive: true });
-          openLocalTargetOnHost(dshDir, false);
-        }
-        break;
-      }
-      case 'openFile':
-      case 'openFileInEditor': {
-        let targetPath = message.physicalPath || message.filePath || message.file || '';
-        if (targetPath && existsSync(targetPath)) {
-          if (statSync(targetPath).isDirectory()) {
-            const skillMd = join(targetPath, 'SKILL.md');
-            const plugJson = join(targetPath, 'plugin.json');
-            if (existsSync(skillMd)) targetPath = skillMd;
-            else if (existsSync(plugJson)) targetPath = plugJson;
-          }
-          openLocalTargetOnHost(targetPath, false);
-        }
-        break;
-      }
-      case 'openConfigJson':
-      case 'openConfigFile': {
-        if (explicitPaths.globalFile) {
-          if (!existsSync(explicitPaths.globalFile)) {
-            manager.writeGlobal('set', '__noop__', null);
-          }
-          openLocalTargetOnHost(explicitPaths.globalFile, false);
-        }
-        break;
-      }
-      case 'openPluginsJson':
-      case 'openPluginsConfigFile':
-      case 'openSkillsJson':
-      case 'openSkillsConfigFile':
-      case 'openProjectConfigFile': {
-        const root = message.workspaceRoot ? canonical(message.workspaceRoot) : null;
-        if (root) {
-          const manifestFile = dshAdapter.getProjectManifestPath(root);
-          if (existsSync(manifestFile)) openLocalTargetOnHost(manifestFile, false);
-          else openLocalTargetOnHost(root, false);
-        } else if (explicitPaths.sourcesFile && existsSync(explicitPaths.sourcesFile)) {
-          openLocalTargetOnHost(explicitPaths.sourcesFile, false);
-        }
-        break;
-      }
-      case 'openExternalUrl': {
-        if (message.url) openExternalHttpUrlOnHost(message.url);
-        break;
-      }
-
-      default:
-        break;
     }
 
     manager.send(response, 200, { ok: true, events, ...extraMeta });

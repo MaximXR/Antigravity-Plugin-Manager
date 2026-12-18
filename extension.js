@@ -1,90 +1,30 @@
 const vscode = require('vscode');
 const path = require('path');
 const fs = require('fs');
-const { getTranslation, translations } = require('./locales/translations');
+const { getTranslation } = require('./locales/translations');
 const {
-  getWebviewScript,
   logDebug,
   getActiveLanguage,
   getActivePluginsPath,
   getActiveSkillsPath,
   getActiveWorkflowsPath,
-  getDefaultStoragePath,
-  getGlobalStoragePath,
-  getStorageSubpath,
-  writePluginMetaField,
-  safeMoveDir,
-  getBuiltinPath,
   setRuntimeTarget,
-  isSubpathOf,
   cleanupOrphanedExcludesInJsonConfig,
   getAntigravityConfigPath,
   getGlobalPluginsJsonPath,
   getGlobalSkillsJsonPath,
-  getWorkspacePluginConfigPath,
-  getWorkspaceSkillConfigPath,
-  resolveJsonConfigPath,
-  readJsonConfigFile,
-  replaceEntryInJsonConfig,
   touchAntigravityConfigs,
   ensureDefaultPluginsFolderInGlobalConfig,
-  isNameExcludedInJsonConfig,
-  isPathInJsonConfigEntries,
-  addExcludeToJsonConfig,
-  removeExcludeFromJsonConfig,
-  setPluginManifestDisabled,
-  removeAntigravityPluginFromConfig,
-  migrateFromLegacyStorage,
-  getMoveDestinations,
-  hydrateWebviewHtml
+  migrateFromLegacyStorage
 } = require('./services/fsUtils');
 const {
-  scanConflicts,
   scanPlugins,
   scanLocalPlugins,
-  scanBuiltinPlugins,
-  scanSkills,
-  scanLocalSkills,
-  scanBuiltinSkills,
-  scanWorkflows,
-  scanLocalWorkflows,
-  scanBuiltinWorkflows,
-  scanAllRules,
-  scanAllMcpServers,
-  scanAllHooks,
-  getContextStats,
-  getConnectedFolders,
   scanIdeLiveContext
 } = require('./services/scanners');
 const engineOracle = require('./services/engineOracle');
-const {
-  toggleItem,
-  togglePluginGlobal,
-  togglePluginProject,
-  toggleSkillGlobal,
-  toggleSkillProject,
-  connectFolder,
-  disconnectFolder,
-  toggleHook,
-  toggleMcpServer,
-  deleteHook,
-  deleteMcpServer,
-  moveMcpServer,
-  moveHook,
-  createItem,
-  deleteItem,
-  resolveConflict,
-  migrateStorage,
-  moveItem,
-  savePluginMetadata,
-  updateSkillFileMarks
-} = require('./services/actions');
-const {
-  parsePluginRepo,
-  checkPluginUpdate,
-  checkAllUpdates,
-  updatePlugin
-} = require('./services/updater');
+const hostController = require('./services/hostController');
+const { checkAllUpdates } = require('./services/updater');
 
 setRuntimeTarget('ide');
 
@@ -98,110 +38,19 @@ function getWorkspaceRoots() {
     : [];
 }
 
-// Centralized context data collector
+// Centralized context data collector via Unified Host Controller
 function collectAllData(context) {
-  const activePluginsPath = getActivePluginsPath();
-  const activeSkillsPath = getActiveSkillsPath();
-  const activeWorkflowsPath = getActiveWorkflowsPath();
-
-  const workspaceRoots = getWorkspaceRoots();
-
-  const workspaceFolders = vscode.workspace.workspaceFolders 
+  const workspaceFoldersInput = vscode.workspace.workspaceFolders
     ? vscode.workspace.workspaceFolders.map(folder => ({ name: folder.name, fsPath: folder.uri.fsPath }))
     : [];
-
-  const globalPlugins = scanPlugins(activePluginsPath, workspaceRoots);
-  const builtinPlugins = scanBuiltinPlugins(workspaceRoots, 'ide');
-  const seenPluginPaths = new Set([
-    ...globalPlugins.map(p => path.normalize(p.physicalPath).toLowerCase()),
-    ...builtinPlugins.map(p => path.normalize(p.physicalPath).toLowerCase())
-  ]);
-  const localPlugins = scanLocalPlugins(workspaceRoots, seenPluginPaths);
-  localPlugins.sort((a, b) => a.displayName.localeCompare(b.displayName));
-  const plugins = [...globalPlugins, ...localPlugins, ...builtinPlugins];
-  
-  const builtinSkills = scanBuiltinSkills();
-  const globalSkills = scanSkills(activeSkillsPath, workspaceRoots);
-  const seenSkillPaths = new Set([
-    ...builtinSkills.map(s => path.normalize(s.physicalPath).toLowerCase()),
-    ...globalSkills.map(s => path.normalize(s.physicalPath).toLowerCase())
-  ]);
-  const localSkills = scanLocalSkills(workspaceRoots, seenSkillPaths);
-  localSkills.sort((a, b) => a.displayName.localeCompare(b.displayName));
-  const pluginSkills = [];
-  plugins.forEach(p => {
-    if (p.skills && p.skills.length > 0) {
-      p.skills.forEach(s => {
-        pluginSkills.push({
-          ...s,
-          id: `plugin-${p.id}-${s.id}`,
-          pluginId: p.id,
-          pluginName: p.displayName || p.name,
-          isPlugin: true,
-          isEnabled: p.isEnabled
-        });
-      });
-    }
-  });
-  const skills = [...globalSkills, ...localSkills, ...builtinSkills, ...pluginSkills];
-
-  const builtinWorkflows = scanBuiltinWorkflows();
-  const globalWorkflows = scanWorkflows(activeWorkflowsPath);
-  const localWorkflows = scanLocalWorkflows();
-  localWorkflows.sort((a, b) => a.displayName.localeCompare(b.displayName));
-  const pluginWorkflows = [];
-  plugins.forEach(p => {
-    if (p.workflows && p.workflows.length > 0) {
-      p.workflows.forEach(w => {
-        pluginWorkflows.push({
-          ...w,
-          id: `plugin-${p.id}-${w.id}`,
-          pluginId: p.id,
-          pluginName: p.displayName || p.name,
-          isPlugin: true,
-          isEnabled: p.isEnabled
-        });
-      });
-    }
-  });
-  const workflows = [...globalWorkflows, ...localWorkflows, ...builtinWorkflows, ...pluginWorkflows];
-
-  const rules = scanAllRules(workspaceRoots, plugins);
-  const mcpServers = scanAllMcpServers(workspaceRoots, plugins);
-  const hooks = scanAllHooks(workspaceRoots, plugins);
-
-  try {
-    engineOracle.applyEngineOracleToData({ plugins, skills, rules, mcpServers }, 'ide');
-  } catch (e) {
-    logDebug(`applyEngineOracleToData error: ${e.message}`);
-  }
-
-  const stats = getContextStats(plugins, skills, workflows, rules, mcpServers, hooks);
-  const connectedFolders = getConnectedFolders(workspaceRoots);
-  const cachedUpdates = context && context.globalState 
-    ? context.globalState.get('antigravity-plugin-manager.updatesState') 
+  const cachedUpdates = context && context.globalState
+    ? context.globalState.get('antigravity-plugin-manager.updatesState')
     : null;
-  let liveContext = { available: false };
-  try {
-    liveContext = scanIdeLiveContext(false, workspaceRoots, { plugins, skills, rules, mcpServers });
-  } catch (e) {
-    logDebug(`scanIdeLiveContext error: ${e.message}`);
-  }
-
-  return {
-    plugins,
-    skills,
-    workflows,
-    rules,
-    mcpServers,
-    hooks,
-    stats,
-    connectedFolders,
-    conflicts: [],
-    workspaceFolders,
-    liveContext,
+  return hostController.collectAntigravityData(workspaceFoldersInput, {
+    target: 'ide',
+    preserveNonExistentWorkspaces: true,
     updatesState: cachedUpdates
-  };
+  });
 }
 
 class PluginManagerViewProvider {
@@ -474,15 +323,7 @@ function scheduleEngineOracleVerification(context, statusBarItem, force = false,
   engineOracleTimer = setTimeout(async () => {
     engineOracleTimer = null;
     try {
-      const workspaceRoots = getWorkspaceRoots();
-      const gPlugins = scanPlugins(getActivePluginsPath(), workspaceRoots);
-      const bPlugins = scanBuiltinPlugins(workspaceRoots, 'ide');
-      const seen = new Set([
-        ...gPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase()),
-        ...bPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase())
-      ]);
-      const lPlugins = scanLocalPlugins(workspaceRoots, seen);
-      const res = await engineOracle.refreshEngineOracleAsync([...gPlugins, ...lPlugins, ...bPlugins], { force });
+      const res = await hostController.refreshAntigravityOracleAsync(getWorkspaceRoots(), 'ide', { force });
       if (res && res.updated) {
         const fresh = collectAllData(context);
         if (sidebarProvider) sidebarProvider.sendInitialData(fresh);
@@ -565,6 +406,23 @@ async function immediateIdeScannerFlush() {
   }, indexingSettleMs);
 }
 
+async function openFileInVsCodeEditor(targetPath) {
+  if (!targetPath || !fs.existsSync(targetPath)) {
+    vscode.window.showWarningMessage('File does not exist: ' + (targetPath || ''));
+    return;
+  }
+  const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(targetPath));
+  const extConfig = vscode.workspace.getConfiguration('antigravity-plugin-manager');
+  const openColumnPref = extConfig.get('editorOpenColumn', 'active');
+  let targetViewColumn = vscode.ViewColumn.Active;
+  if (openColumnPref === 'beside' && activePanel && activePanel.viewColumn) {
+    targetViewColumn = vscode.ViewColumn.Beside;
+  } else if (activePanel && activePanel.viewColumn) {
+    targetViewColumn = activePanel.viewColumn;
+  }
+  await vscode.window.showTextDocument(doc, { viewColumn: targetViewColumn, preview: false });
+}
+
 function setupWebviewMessagingShared(webview, context, statusBarItem, onUpdate) {
   const notifyAndUpdate = async (isImmediate = false, etaMs = 0, skillsCount = 0) => {
     engineOracle.invalidateEngineOracleCache();
@@ -578,149 +436,75 @@ function setupWebviewMessagingShared(webview, context, statusBarItem, onUpdate) 
   };
 
   webview.onDidReceiveMessage(async (message) => {
-    const activePluginsPath = getActivePluginsPath();
-    const activeSkillsPath = getActiveSkillsPath();
-    const activeWorkflowsPath = getActiveWorkflowsPath();
-    
-    const storagePath = getGlobalStoragePath(context);
-    const storagePluginsPath = getStorageSubpath(storagePath, 'plugins');
-    const storageSkillsPath = getStorageSubpath(storagePath, 'skills');
-    const storageWorkflowsPath = getStorageSubpath(storagePath, 'workflows');
-
+    if (!message || typeof message !== 'object') return;
     const lang = getActiveLanguage();
     logDebug(`setupWebviewMessagingShared: Received command '${message.command}'`);
 
-    const checkAndWarnSkillDisableGlobal = async (skillName, physicalPath) => {
-      const workspaceRoots = getWorkspaceRoots();
-      let connectedWsName = null;
-      for (const wsRoot of workspaceRoots) {
-        const wsConfig = getWorkspaceSkillConfigPath(wsRoot);
-        const wsRootConfig = path.join(wsRoot, 'skills.json');
-        if (isPathInJsonConfigEntries(wsConfig, physicalPath, skillName) ||
-            isPathInJsonConfigEntries(wsRootConfig, physicalPath, skillName)) {
-          connectedWsName = path.basename(wsRoot);
-          break;
-        }
-      }
-
-      if (connectedWsName) {
-        const activeSkillsPath = getActiveSkillsPath();
-        const isDefaultGlobal = !!(physicalPath && isSubpathOf(physicalPath, activeSkillsPath));
-
-        let warnMsg = '';
-        if (isDefaultGlobal) {
-          warnMsg = getTranslation('warnSkillDisableGlobalWhileInProject', lang)
-            .replace('{skill}', skillName)
-            .replace('{project}', connectedWsName);
-        } else {
-          warnMsg = lang === 'ru'
-            ? `Навык "${skillName}" подключен к проекту "${connectedWsName}".\n\nПри глобальном отключении он останется активным в проекте "${connectedWsName}", но будет отключен по умолчанию для остальных проектов.\n\nОтключить глобально?`
-            : `Skill "${skillName}" is connected to project "${connectedWsName}".\n\nDisabling globally will keep it active in "${connectedWsName}", but disabled by default for other projects.\n\nDisable globally?`;
-        }
-
-        const btnDisable = getTranslation('btnDisableGlobally', lang);
-        const choice = await vscode.window.showWarningMessage(warnMsg, { modal: true }, btnDisable);
-        if (choice !== btnDisable) {
-          return false;
-        }
-      }
-      return true;
-    };
-
-    const checkAndWarnPluginDisableGlobal = async (pluginName, physicalPath) => {
-      const workspaceRoots = getWorkspaceRoots();
-      let connectedWsName = null;
-      for (const wsRoot of workspaceRoots) {
-        const wsConfig = getWorkspacePluginConfigPath(wsRoot);
-        const wsRootConfig = path.join(wsRoot, 'plugins.json');
-        if (isPathInJsonConfigEntries(wsConfig, physicalPath, pluginName) ||
-            isPathInJsonConfigEntries(wsRootConfig, physicalPath, pluginName)) {
-          connectedWsName = path.basename(wsRoot);
-          break;
-        }
-      }
-
-      if (connectedWsName) {
-        const activePluginsPath = getActivePluginsPath();
-        const isDefaultGlobal = !!(physicalPath && isSubpathOf(physicalPath, activePluginsPath));
-
-        let warnMsg = '';
-        if (isDefaultGlobal) {
-          warnMsg = getTranslation('warnPluginDisableGlobalWhileInProject', lang)
-            .replace('{plugin}', pluginName)
-            .replace('{project}', connectedWsName);
-        } else {
-          warnMsg = lang === 'ru'
-            ? `Плагин "${pluginName}" подключен к проекту "${connectedWsName}".\n\nПри глобальном отключении он останется активным в проекте "${connectedWsName}", но будет отключен по умолчанию для остальных проектов.\n\nОтключить глобально?`
-            : `Plugin "${pluginName}" is connected to project "${connectedWsName}".\n\nDisabling globally will keep it active in "${connectedWsName}", but disabled by default for other projects.\n\nDisable globally?`;
-        }
-
-        const btnDisable = getTranslation('btnDisablePluginGlobally', lang) || getTranslation('btnDisableGlobally', lang);
-        const choice = await vscode.window.showWarningMessage(warnMsg, { modal: true }, btnDisable);
-        if (choice !== btnDisable) {
-          return false;
-        }
-      }
-      return true;
-    };
-
-    const executeRequestMove = async (moveMsg) => {
-      try {
-        const workspaceRoots = getWorkspaceRoots();
-        const targetRes = getMoveDestinations(moveMsg, workspaceRoots, lang);
-        if (!targetRes.success && targetRes.isProtected) {
-          vscode.window.showWarningMessage(targetRes.message);
-          webview.postMessage({
-            command: 'error',
-            message: targetRes.message
-          });
-          return;
-        }
-        webview.postMessage({
-          command: 'moveTargetsResponse',
-          data: targetRes
-        });
-      } catch (e) {
-        vscode.window.showErrorMessage(getTranslation('errorMove', lang).replace('{error}', e.message));
-      }
-    };
-
     switch (message.command) {
-      case 'clientError':
-        logDebug(`[Webview Client Error] ${message.error} at ${message.source || ''}:${message.lineno || ''}`);
-        break;
-
       case 'changeLanguage':
         try {
           await vscode.workspace.getConfiguration('antigravity-plugin-manager').update('language', message.language, vscode.ConfigurationTarget.Global);
         } catch (e) {
           vscode.window.showErrorMessage('Failed to change language: ' + e.message);
         }
-        break;
+        return;
 
       case 'ready':
         onUpdate();
         scheduleEngineOracleVerification(context, statusBarItem, false, 400);
-        break;
+        return;
 
       case 'refresh':
         await notifyAndUpdate(true);
-        break;
+        return;
 
-      case 'softApplyIde':
-        try {
-          if (ideFlushTimer) {
-            clearTimeout(ideFlushTimer);
-            ideFlushTimer = null;
+      default:
+        break;
+    }
+
+    try {
+      await hostController.dispatchCommonWebviewCommand(message, {
+        target: 'ide',
+        lang,
+        workspaceRoots: getWorkspaceRoots(),
+        updateContext: context,
+        requireMatchedPlugin: true,
+        sendEvent: (ev) => webview.postMessage(ev),
+        broadcastEvent: (ev) => broadcastToAllWebviews(ev),
+        refreshState: async ({ immediate = false, etaMs = 0, skillsCount = 0, skipFlush = false, emitBeforeInit = null } = {}) => {
+          if (skipFlush) {
+            onUpdate();
+            if (emitBeforeInit) webview.postMessage(emitBeforeInit);
+            return;
           }
-          if (ideFlushSettledTimer) {
-            clearTimeout(ideFlushSettledTimer);
-            ideFlushSettledTimer = null;
+          await notifyAndUpdate(immediate, etaMs, skillsCount);
+          if (emitBeforeInit) webview.postMessage(emitBeforeInit);
+        },
+        collectPluginsForUpdates: () => {
+          const roots = getWorkspaceRoots();
+          return [...scanPlugins(getActivePluginsPath(), roots), ...scanLocalPlugins(roots)];
+        },
+        afterCheckUpdates: (updatesState) => {
+          if (updatesState && updatesState.totalAvailableUpdates > 0) {
+            vscode.window.showInformationMessage(getTranslation('updatesFound', lang).replace('{count}', updatesState.totalAvailableUpdates));
+          } else {
+            vscode.window.showInformationMessage(getTranslation('allUpToDate', lang));
           }
-          ensureDefaultPluginsFolderInGlobalConfig();
-          cleanupOrphanedExcludesInJsonConfig(getGlobalPluginsJsonPath());
-          cleanupOrphanedExcludesInJsonConfig(getGlobalSkillsJsonPath());
-          touchAntigravityConfigs();
+        },
+        withUpdateProgress: (title, fn) => vscode.window.withProgress(
+          { location: vscode.ProgressLocation.Notification, title, cancellable: false },
+          (progress) => fn((msg) => progress.report({ message: msg }))
+        ),
+        afterPluginUpdated: (targetTitle, newVersion) => {
+          const successMsg = getTranslation('updateSuccess', lang).replace('{name}', targetTitle).replace('{version}', newVersion || '');
+          const softBtn = getTranslation('softApplyBtn', lang);
+          vscode.window.showInformationMessage(successMsg, softBtn).then((sel) => {
+            if (sel === softBtn) vscode.commands.executeCommand('antigravity-plugin-manager.softApply');
+          });
+        },
+        restartLanguageServer: async () => {
+          if (ideFlushTimer) { clearTimeout(ideFlushTimer); ideFlushTimer = null; }
+          if (ideFlushSettledTimer) { clearTimeout(ideFlushSettledTimer); ideFlushSettledTimer = null; }
           try {
             await vscode.commands.executeCommand('antigravity.restartLanguageServer');
             logDebug('softApplyIde: antigravity.restartLanguageServer executed successfully');
@@ -729,981 +513,53 @@ function setupWebviewMessagingShared(webview, context, statusBarItem, onUpdate) 
             await vscode.commands.executeCommand('workbench.files.action.refreshFilesExplorer');
           }
           broadcastSyncStatus('synced');
-          webview.postMessage({ command: 'syncStatus', state: 'synced', etaMs: 0, skillsCount: 0 });
-          const successMsg = getTranslation('softApplySuccess', lang);
-          vscode.window.setStatusBarMessage(successMsg, 4000);
+          vscode.window.setStatusBarMessage(getTranslation('softApplySuccess', lang), 4000);
+        },
+        onAsyncOracleRefreshed: () => {
+          const refreshedCtx = scanIdeLiveContext(true, getWorkspaceRoots());
+          webview.postMessage({ command: 'liveContextData', data: refreshedCtx });
           onUpdate();
-        } catch (err) {
-          logDebug(`softApplyIde error: ${err.message}`);
-          vscode.window.showErrorMessage('Error during soft apply: ' + err.message);
-        }
-        break;
-
-      case 'getIdeLiveContext':
-        try {
-          const roots = getWorkspaceRoots();
-          const liveCtx = scanIdeLiveContext(true, roots);
-          webview.postMessage({ command: 'liveContextData', data: liveCtx });
-          const gPlugins = scanPlugins(getActivePluginsPath(), roots);
-          const bPlugins = scanBuiltinPlugins(roots, 'ide');
-          const seen = new Set([
-            ...gPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase()),
-            ...bPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase())
-          ]);
-          const lPlugins = scanLocalPlugins(roots, seen);
-          engineOracle.refreshEngineOracleAsync([...gPlugins, ...lPlugins, ...bPlugins], { force: true }).then((res) => {
-            if (res) {
-              const refreshedCtx = scanIdeLiveContext(true, roots);
-              webview.postMessage({ command: 'liveContextData', data: refreshedCtx });
-              onUpdate();
-            }
-          }).catch(() => {});
-        } catch (err) {
-          logDebug(`getIdeLiveContext error: ${err.message}`);
-          webview.postMessage({ command: 'liveContextData', data: { available: false, error: err.message } });
-        }
-        break;
-
-      case 'checkUpdates':
-        try {
-          const workspaceRoots = getWorkspaceRoots();
-          const plugins = scanPlugins(getActivePluginsPath(), workspaceRoots);
-          const localPlugins = scanLocalPlugins(workspaceRoots);
-          const allPlugins = [...plugins, ...localPlugins];
-          const updatesState = await checkAllUpdates(allPlugins, context);
-          broadcastToAllWebviews({ command: 'updatesChecked', updatesState });
-          if (updatesState.totalAvailableUpdates > 0) {
-            const msg = getTranslation('updatesFound', lang).replace('{count}', updatesState.totalAvailableUpdates);
-            vscode.window.showInformationMessage(msg);
-          } else {
-            vscode.window.showInformationMessage(getTranslation('allUpToDate', lang));
-          }
-        } catch (err) {
-          logDebug(`checkUpdates error: ${err.message}`);
-          broadcastToAllWebviews({ command: 'updatesChecked', error: err.message });
-          vscode.window.showErrorMessage(getTranslation('updateError', lang).replace('{error}', err.message));
-        }
-        break;
-
-      case 'updatePlugin':
-        try {
-          const { pluginId, physicalPath } = message;
-          const workspaceRoots = getWorkspaceRoots();
-          const plugins = scanPlugins(getActivePluginsPath(), workspaceRoots);
-          const localPlugins = scanLocalPlugins(workspaceRoots);
-          const allPlugins = [...plugins, ...localPlugins];
-          const target = allPlugins.find(p => p.id === pluginId || p.name === pluginId || p.physicalPath === physicalPath);
-          if (!target) {
-            throw new Error(`Plugin not found: ${pluginId}`);
-          }
-          const targetTitle = target.displayName || target.name;
-          vscode.window.withProgress({
-            location: vscode.ProgressLocation.Notification,
-            title: `${getTranslation('updatingPlugin', lang)} (${targetTitle})`,
-            cancellable: false
-          }, async (progress) => {
-            try {
-              const res = await updatePlugin(target, (progMsg) => {
-                progress.report({ message: progMsg });
-                broadcastToAllWebviews({
-                  command: 'updateProgress',
-                  pluginId: target.id,
-                  message: progMsg
-                });
-              });
-              const successMsg = getTranslation('updateSuccess', lang)
-                .replace('{name}', targetTitle)
-                .replace('{version}', res.newVersion);
-              vscode.window.showInformationMessage(successMsg, getTranslation('softApplyBtn', lang)).then(sel => {
-                if (sel === getTranslation('softApplyBtn', lang)) {
-                  vscode.commands.executeCommand('antigravity-plugin-manager.softApply');
-                }
-              });
-              await notifyAndUpdate(true);
-              const updatedPlugins = [...scanPlugins(getActivePluginsPath(), workspaceRoots), ...scanLocalPlugins(workspaceRoots)];
-              const newUpdates = await checkAllUpdates(updatedPlugins, context);
-              broadcastToAllWebviews({
-                command: 'pluginUpdated',
-                pluginId: target.id,
-                newVersion: res.newVersion,
-                updatesState: newUpdates
-              });
-            } catch (updateErr) {
-              logDebug(`updatePlugin error: ${updateErr.message}`);
-              const errTxt = getTranslation('updateError', lang).replace('{error}', updateErr.message);
-              vscode.window.showErrorMessage(errTxt);
-              broadcastToAllWebviews({
-                command: 'updateFailed',
-                pluginId: target.id,
-                error: updateErr.message
-              });
-            }
-          });
-        } catch (e) {
-          logDebug(`updatePlugin dispatch error: ${e.message}`);
-          vscode.window.showErrorMessage(e.message);
-        }
-        break;
-
-      case 'toggle':
-        try {
-          if (message.category === 'skill') {
-            if (!message.enable) {
-              const skillName = message.altName || message.id;
-              const shouldProceed = await checkAndWarnSkillDisableGlobal(skillName, message.physicalPath);
-              if (!shouldProceed) {
-                broadcastSyncStatus('synced');
-                onUpdate();
-                break;
-              }
-            }
-            await toggleSkillGlobal(message.id, message.enable, lang, message.altName, message.physicalPath);
-          } else if (message.category === 'workflow') {
-            await toggleItem(activeWorkflowsPath, storageWorkflowsPath, message.id, message.enable, lang, 'workflow');
-          } else {
-            if (!message.enable) {
-              const pluginName = message.id;
-              const shouldProceed = await checkAndWarnPluginDisableGlobal(pluginName, message.physicalPath);
-              if (!shouldProceed) {
-                broadcastSyncStatus('synced');
-                onUpdate();
-                break;
-              }
-            }
-            await togglePluginGlobal(message.id, message.enable, lang, message.physicalPath);
-          }
-          await notifyAndUpdate();
-        } catch (e) {
-          logDebug(`Toggle error: ${e.message}`);
-          let errMsg = getTranslation('errorToggle', lang).replace('{error}', e.message);
-          vscode.window.showErrorMessage(errMsg);
-          webview.postMessage({ command: 'error' });
-          onUpdate();
-        }
-        break;
-
-      case 'togglePluginGlobal':
-        try {
-          if (!message.enable) {
-            const pluginName = message.id;
-            const shouldProceed = await checkAndWarnPluginDisableGlobal(pluginName, message.physicalPath);
-            if (!shouldProceed) {
-              broadcastSyncStatus('synced');
-              onUpdate();
-              break;
-            }
-          }
-          await togglePluginGlobal(message.id, message.enable, lang, message.physicalPath);
-          await notifyAndUpdate(false, message.etaMs, message.skillsCount);
-        } catch (e) {
-          vscode.window.showErrorMessage(getTranslation('errorToggle', lang).replace('{error}', e.message));
-          webview.postMessage({ command: 'error' });
-          onUpdate();
-        }
-        break;
-
-      case 'togglePluginProject':
-        try {
-          const wsRoot = message.workspaceRoot;
-          const pluginPhysicalPath = message.pluginPath || message.physicalPath;
-          const pluginName = message.id || message.pluginId;
-          const action = message.action !== undefined ? message.action : message.enable;
-
-          if (action === 'enable' || action === true) {
-            const activePluginsPath = getActivePluginsPath();
-            const isDefaultGlobal = !!(pluginPhysicalPath && isSubpathOf(pluginPhysicalPath, activePluginsPath));
-            let isGloballyDisabled = false;
-            if (pluginPhysicalPath && fs.existsSync(pluginPhysicalPath)) {
-              try {
-                const pj = JSON.parse(fs.readFileSync(path.join(pluginPhysicalPath, 'plugin.json'), 'utf8'));
-                if (pj.disabled === true) isGloballyDisabled = true;
-              } catch (_) {}
-            }
-            const globalPluginsJson = getGlobalPluginsJsonPath();
-            if (isNameExcludedInJsonConfig(globalPluginsJson, pluginName, pluginPhysicalPath)) {
-              isGloballyDisabled = true;
-            }
-
-            if (isDefaultGlobal && isGloballyDisabled) {
-              const warnMsg = getTranslation('warnPluginEnableInProjectGlobalExcluded', lang)
-                .replace('{plugin}', pluginName);
-              const btnMove = getTranslation('btnMoveToLibrary', lang);
-              const btnAnyway = getTranslation('btnEnableAnyway', lang);
-
-              const choice = await vscode.window.showWarningMessage(warnMsg, { modal: true }, btnMove, btnAnyway);
-
-              if (choice === btnMove) {
-                await executeRequestMove({
-                  itemId: pluginName,
-                  category: 'plugin',
-                  sourcePluginId: null,
-                  isEnabled: false,
-                  isLocal: false,
-                  physicalPath: pluginPhysicalPath,
-                  enableInWorkspaceRoot: wsRoot
-                });
-                break;
-              } else if (choice !== btnAnyway) {
-                broadcastSyncStatus('synced');
-                onUpdate();
-                break;
-              }
-            }
-          }
-
-          await togglePluginProject(
-            message.workspaceRoot,
-            message.pluginPath || message.physicalPath,
-            message.id || message.pluginId,
-            message.action !== undefined ? message.action : message.enable,
-            lang
-          );
-          await notifyAndUpdate(false, message.etaMs, message.skillsCount);
-        } catch (e) {
-          vscode.window.showErrorMessage(getTranslation('errorToggle', lang).replace('{error}', e.message));
-          webview.postMessage({ command: 'error' });
-          onUpdate();
-        }
-        break;
-
-      case 'toggleSkillGlobal':
-        try {
-          if (!message.enable) {
-            const skillName = message.altName || message.id;
-            const shouldProceed = await checkAndWarnSkillDisableGlobal(skillName, message.physicalPath);
-            if (!shouldProceed) {
-              broadcastSyncStatus('synced');
-              onUpdate();
-              break;
-            }
-          }
-          await toggleSkillGlobal(message.id, message.enable, lang, message.altName, message.physicalPath);
-          await notifyAndUpdate();
-        } catch (e) {
-          vscode.window.showErrorMessage(getTranslation('errorToggle', lang).replace('{error}', e.message));
-          webview.postMessage({ command: 'error' });
-          onUpdate();
-        }
-        break;
-
-      case 'toggleSkillProject':
-        try {
-          const wsRoot = message.workspaceRoot;
-          const skillPhysicalPath = message.physicalPath || message.skillPath;
-          const skillName = message.id || message.skillName;
-          const action = message.action !== undefined ? message.action : message.enable;
-
-          if (action === 'enable' || action === true) {
-            const activeSkillsPath = getActiveSkillsPath();
-            const isDefaultGlobal = !!(skillPhysicalPath && isSubpathOf(skillPhysicalPath, activeSkillsPath));
-            const globalSkillsJson = getGlobalSkillsJsonPath();
-            const isGloballyExcluded = isNameExcludedInJsonConfig(globalSkillsJson, skillName, skillPhysicalPath);
-
-            if (isDefaultGlobal && isGloballyExcluded) {
-              const warnMsg = getTranslation('warnSkillEnableInProjectGlobalExcluded', lang)
-                .replace('{skill}', skillName);
-              const btnMove = getTranslation('btnMoveToLibrary', lang);
-              const btnAnyway = getTranslation('btnEnableAnyway', lang);
-
-              const choice = await vscode.window.showWarningMessage(warnMsg, { modal: true }, btnMove, btnAnyway);
-
-              if (choice === btnMove) {
-                await executeRequestMove({
-                  itemId: skillName,
-                  category: 'skill',
-                  sourcePluginId: null,
-                  isEnabled: false,
-                  isLocal: false,
-                  physicalPath: skillPhysicalPath,
-                  enableInWorkspaceRoot: wsRoot
-                });
-                break;
-              } else if (choice !== btnAnyway) {
-                broadcastSyncStatus('synced');
-                onUpdate();
-                break;
-              }
-            }
-          }
-
-          await toggleSkillProject(
-            wsRoot,
-            skillPhysicalPath,
-            skillName,
-            action,
-            lang
-          );
-          await notifyAndUpdate();
-        } catch (e) {
-          vscode.window.showErrorMessage(getTranslation('errorToggle', lang).replace('{error}', e.message));
-          webview.postMessage({ command: 'error' });
-          onUpdate();
-        }
-        break;
-
-      case 'connectFolder':
-        try {
-          let folderPath = message.folderPath;
-          let configType = message.type;
-          let wsRoot = message.workspaceRoot !== undefined ? message.workspaceRoot : (message.scope === 'global' ? null : undefined);
-
-          if (!configType) {
-            const typePick = await vscode.window.showQuickPick([
-              { label: `$(extensions) ${getTranslation('typePlugins', lang)}`, value: 'plugins' },
-              { label: `$(zap) ${getTranslation('typeSkills', lang)}`, value: 'skills' }
-            ], { placeHolder: getTranslation('selectConfigType', lang) });
-            if (!typePick) break;
-            configType = typePick.value;
-          }
-
-          if (message.scope === 'workspace' && !wsRoot) {
-            if (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length === 1) {
-              wsRoot = vscode.workspace.workspaceFolders[0].uri.fsPath;
-            } else if (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 1) {
-              const scopeItems = vscode.workspace.workspaceFolders.map(f => ({
-                label: `$(folder) ${f.name}`,
-                root: f.uri.fsPath
-              }));
-              const scopePick = await vscode.window.showQuickPick(scopeItems, {
-                placeHolder: getTranslation('selectConfigScope', lang)
-              });
-              if (!scopePick) break;
-              wsRoot = scopePick.root;
-            }
-          }
-
-          if (!folderPath) {
-            const isWs = !!wsRoot;
-            const openTitle = configType === 'plugins'
-              ? (lang === 'ru' ? (isWs ? 'Выберите внешнюю папку с плагинами для проекта' : 'Выберите внешнюю папку с плагинами') : 'Select External Plugins Folder')
-              : (lang === 'ru' ? (isWs ? 'Выберите внешнюю папку с навыками для проекта' : 'Выберите внешнюю папку с навыками') : 'Select External Skills Folder');
-            const openBtnLabel = configType === 'plugins'
-              ? getTranslation('btnConnectPluginsFolder', lang)
-              : getTranslation('btnConnectSkillsFolder', lang);
-            const selected = await vscode.window.showOpenDialog({
-              canSelectFolders: true,
-              canSelectFiles: false,
-              canSelectMany: false,
-              title: openTitle,
-              openLabel: openBtnLabel
-            });
-            if (selected && selected[0]) {
-              folderPath = selected[0].fsPath;
-            } else {
-              break;
-            }
-          }
-
-          if (wsRoot === undefined && vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0) {
-            const scopeItems = [
-              { label: `$(globe) ${getTranslation('scopeGlobal', lang)}`, root: null }
-            ];
-            vscode.workspace.workspaceFolders.forEach(f => {
-              scopeItems.push({ label: `$(folder) ${f.name}`, root: f.uri.fsPath });
-            });
-            const scopePick = await vscode.window.showQuickPick(scopeItems, {
-              placeHolder: getTranslation('selectConfigScope', lang)
-            });
-            if (!scopePick) break;
-            wsRoot = scopePick.root;
-          }
-
-          await connectFolder(configType, folderPath, wsRoot, lang);
-          vscode.window.showInformationMessage(
-            getTranslation('folderConnectedSuccess', lang)
-              .replace('{config}', (wsRoot ? 'Workspace ' : 'Global ') + configType + '.json')
-          );
-          await notifyAndUpdate();
-        } catch (err) {
-          vscode.window.showErrorMessage('Failed to connect folder: ' + err.message);
-        }
-        break;
-
-      case 'disconnectFolder':
-        try {
-          const configuredPath = message.configuredPath || message.folderPath || message.path || '';
-          let sourceFile = message.sourceFile;
-          if (!sourceFile) {
-            const isPlugins = message.type === 'plugins' || message.type === 'plugin';
-            if (message.workspaceRoot) {
-              sourceFile = isPlugins ? getWorkspacePluginConfigPath(message.workspaceRoot) : getWorkspaceSkillConfigPath(message.workspaceRoot);
-            } else {
-              sourceFile = isPlugins ? getGlobalPluginsJsonPath() : getGlobalSkillsJsonPath();
-            }
-          }
-          const folderDisplayName = configuredPath ? (path.basename(configuredPath) || configuredPath) : '';
-          const detectedType = message.type || (sourceFile && sourceFile.includes('plugins') ? getTranslation('typePlugins', lang) : getTranslation('typeSkills', lang));
-          const confirmMsg = getTranslation('disconnectFolderConfirm', lang)
-            .replace('{folder}', folderDisplayName)
-            .replace('{type}', detectedType);
-          const btnDisconnect = getTranslation('disconnect', lang);
-          const choice = await vscode.window.showWarningMessage(confirmMsg, { modal: true }, btnDisconnect);
-          if (choice === btnDisconnect) {
-            await disconnectFolder(sourceFile, configuredPath, lang);
-            vscode.window.showInformationMessage(getTranslation('folderDisconnectedSuccess', lang));
-            await notifyAndUpdate();
-          }
-        } catch (err) {
-          vscode.window.showErrorMessage('Failed to disconnect folder: ' + err.message);
-        }
-        break;
-
-      case 'replaceConnectedFolder':
-        try {
-          const { sourceFile, oldPath, workspaceRoot } = message;
-          if (!sourceFile || !oldPath) break;
+        },
+        pickFolder: async ({ title, openLabel }) => {
           const uris = await vscode.window.showOpenDialog({
-            canSelectFiles: false,
             canSelectFolders: true,
+            canSelectFiles: false,
             canSelectMany: false,
-            openLabel: lang === 'ru' ? 'Выбрать эту папку' : 'Select this folder',
-            title: lang === 'ru' ? 'Выберите новую папку для замены' : 'Select replacement folder'
+            title,
+            openLabel
           });
-          if (uris && uris.length > 0) {
-            const newFolder = uris[0].fsPath;
-            replaceEntryInJsonConfig(sourceFile, oldPath, newFolder, workspaceRoot);
-            await triggerIdeScannerFlush(vscode.workspace.workspaceFolders);
-            vscode.window.showInformationMessage(
-              lang === 'ru' ? 'Путь к папке успешно обновлен.' : 'Folder path successfully updated.'
+          return uris && uris[0] ? uris[0].fsPath : null;
+        },
+        pickConnectConfigType: async () => {
+          const pick = await vscode.window.showQuickPick([
+            { label: `$(extensions) ${getTranslation('typePlugins', lang)}`, value: 'plugins' },
+            { label: `$(zap) ${getTranslation('typeSkills', lang)}`, value: 'skills' }
+          ], { placeHolder: getTranslation('selectConfigType', lang) });
+          return pick ? pick.value : null;
+        },
+        openFolder: async (dirPath) => {
+          if (dirPath && fs.existsSync(dirPath)) {
+            await revealOrOpenFolder(dirPath);
+          } else {
+            vscode.window.showWarningMessage(
+              lang === 'ru'
+                ? `Папка не существует на диске: ${dirPath || ''}`
+                : `Folder does not exist on disk: ${dirPath || ''}`
             );
-            await notifyAndUpdate();
           }
-        } catch (err) {
-          vscode.window.showErrorMessage('Failed to replace folder: ' + err.message);
-        }
-        break;
-
-      case 'openConfigJson':
-        try {
-          const cfgPath = getAntigravityConfigPath();
-          if (fs.existsSync(cfgPath)) {
-            const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(cfgPath));
-            await vscode.window.showTextDocument(doc);
-          } else {
-            vscode.window.showWarningMessage('Config file does not exist: ' + cfgPath);
-          }
-        } catch (err) {
-          vscode.window.showErrorMessage('Failed to open config.json: ' + err.message);
-        }
-        break;
-
-      case 'openPluginsJson':
-        try {
-          let pJsonPath = message.workspaceRoot 
-            ? getWorkspacePluginConfigPath(message.workspaceRoot) 
-            : getGlobalPluginsJsonPath();
-          if (!fs.existsSync(pJsonPath)) {
-            fs.mkdirSync(path.dirname(pJsonPath), { recursive: true });
-            fs.writeFileSync(pJsonPath, JSON.stringify({ entries: [] }, null, 2), 'utf8');
-          }
-          const pDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(pJsonPath));
-          await vscode.window.showTextDocument(pDoc);
-        } catch (err) {
-          vscode.window.showErrorMessage('Failed to open plugins.json: ' + err.message);
-        }
-        break;
-
-      case 'openSkillsJson':
-        try {
-          let sJsonPath = message.workspaceRoot 
-            ? getWorkspaceSkillConfigPath(message.workspaceRoot) 
-            : getGlobalSkillsJsonPath();
-          if (!fs.existsSync(sJsonPath)) {
-            fs.mkdirSync(path.dirname(sJsonPath), { recursive: true });
-            fs.writeFileSync(sJsonPath, JSON.stringify({ entries: [], exclude: [] }, null, 2), 'utf8');
-          }
-          const sDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(sJsonPath));
-          await vscode.window.showTextDocument(sDoc);
-        } catch (err) {
-          vscode.window.showErrorMessage('Failed to open skills.json: ' + err.message);
-        }
-        break;
-
-      case 'openAgentsFolder':
-        try {
-          const wsRoot = message.workspaceRoot || (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0] ? vscode.workspace.workspaceFolders[0].uri.fsPath : null);
-          if (wsRoot) {
-            const agentsPath = path.join(wsRoot, '.agents');
-            if (!fs.existsSync(agentsPath)) {
-              fs.mkdirSync(agentsPath, { recursive: true });
-            }
-            await revealOrOpenFolder(agentsPath);
-          } else {
-            vscode.window.showWarningMessage('No open workspace found.');
-          }
-        } catch (err) {
-          vscode.window.showErrorMessage('Failed to open .agents folder: ' + err.message);
-        }
-        break;
-
-
-      case 'toggleHook':
-        try {
-          const isEnabled = message.enable !== undefined ? message.enable : message.enabled;
-          await toggleHook(message.physicalPath, message.hookName, isEnabled, lang);
-          await notifyAndUpdate();
-        } catch (err) {
-          vscode.window.showErrorMessage(`Hook toggle error: ${err.message}`);
-        }
-        break;
-
-      case 'toggleMcpServer':
-        try {
-          const isEnabled = message.enable !== undefined ? message.enable : message.enabled;
-          await toggleMcpServer(message.physicalPath, message.serverName, isEnabled, lang);
-          await notifyAndUpdate();
-        } catch (err) {
-          vscode.window.showErrorMessage(`MCP server toggle error: ${err.message}`);
-        }
-        break;
-
-      case 'deleteHook':
-        try {
-          const confirmMsg = lang === 'ru' ? `Удалить хук "${message.hookName}"?` : `Delete hook "${message.hookName}"?`;
-          const choice = await vscode.window.showWarningMessage(confirmMsg, { modal: true }, lang === 'ru' ? 'Удалить' : 'Delete');
-          if (choice === (lang === 'ru' ? 'Удалить' : 'Delete')) {
-            await deleteHook(message.physicalPath, message.hookName, lang);
-            vscode.window.showInformationMessage(lang === 'ru' ? 'Хук успешно удален.' : 'Hook deleted successfully.');
-            await notifyAndUpdate();
-          }
-        } catch (e) {
-          vscode.window.showErrorMessage('Failed to delete hook: ' + e.message);
-        }
-        break;
-
-      case 'deleteMcpServer':
-        try {
-          const confirmMsg = lang === 'ru' ? `Удалить MCP сервер "${message.serverName}"?` : `Delete MCP server "${message.serverName}"?`;
-          const choice = await vscode.window.showWarningMessage(confirmMsg, { modal: true }, lang === 'ru' ? 'Удалить' : 'Delete');
-          if (choice === (lang === 'ru' ? 'Удалить' : 'Delete')) {
-            await deleteMcpServer(message.physicalPath, message.serverName, lang);
-            vscode.window.showInformationMessage(lang === 'ru' ? 'MCP сервер успешно удален.' : 'MCP server deleted successfully.');
-            await notifyAndUpdate();
-          }
-        } catch (e) {
-          vscode.window.showErrorMessage('Failed to delete MCP server: ' + e.message);
-        }
-        break;
-
-      case 'moveMcp':
-        try {
-          const { serverName, physicalPath } = message;
-          const workspaceRoots = getWorkspaceRoots();
-          const allPlugins = scanPlugins(activePluginsPath, workspaceRoots);
-          const quickPickItems = [];
-          const globalMcpPath = path.join(os.homedir(), '.gemini', 'config', 'mcp_config.json');
-
-          if (physicalPath.toLowerCase() !== globalMcpPath.toLowerCase()) {
-            quickPickItems.push({ label: '$(globe) Global', description: globalMcpPath, targetPath: globalMcpPath });
-          }
-          allPlugins.forEach(p => {
-            if (p.physicalPath) {
-              const targetPath = path.join(p.physicalPath, 'mcp_config.json');
-              if (physicalPath.toLowerCase() !== targetPath.toLowerCase()) {
-                quickPickItems.push({ label: `$(extensions) ${p.displayName}`, description: targetPath, targetPath });
-              }
-            }
-          });
-          if (vscode.workspace.workspaceFolders) {
-            vscode.workspace.workspaceFolders.forEach(folder => {
-              const wsMcpPath = path.join(folder.uri.fsPath, '.agents', 'mcp_config.json');
-              if (physicalPath.toLowerCase() !== wsMcpPath.toLowerCase()) {
-                quickPickItems.push({ label: `$(folder) Workspace: ${folder.name}`, description: wsMcpPath, targetPath: wsMcpPath });
-              }
-            });
-          }
-
-          const selected = await vscode.window.showQuickPick(quickPickItems, {
-            placeHolder: lang === 'ru' ? `Переместить MCP сервер "${serverName}" в:` : `Move MCP server "${serverName}" to:`
-          });
-
-          if (selected && selected.targetPath) {
-            await moveMcpServer(serverName, physicalPath, selected.targetPath, lang);
-            vscode.window.showInformationMessage(lang === 'ru' ? `Сервер "${serverName}" успешно перемещен.` : `Server "${serverName}" successfully moved.`);
-            await notifyAndUpdate();
-          }
-        } catch (err) {
-          vscode.window.showErrorMessage(`Move error: ${err.message}`);
-        }
-        break;
-
-      case 'moveHook':
-        try {
-          const { hookName, physicalPath } = message;
-          const workspaceRoots = getWorkspaceRoots();
-          const allPlugins = scanPlugins(activePluginsPath, workspaceRoots);
-          const quickPickItems = [];
-          const globalHooksPath = path.join(os.homedir(), '.gemini', 'config', 'hooks.json');
-
-          if (physicalPath.toLowerCase() !== globalHooksPath.toLowerCase()) {
-            quickPickItems.push({ label: '$(globe) Global', description: globalHooksPath, targetPath: globalHooksPath });
-          }
-          allPlugins.forEach(p => {
-            if (p.physicalPath) {
-              const targetPath = path.join(p.physicalPath, 'hooks.json');
-              if (physicalPath.toLowerCase() !== targetPath.toLowerCase()) {
-                quickPickItems.push({ label: `$(extensions) ${p.displayName}`, description: targetPath, targetPath });
-              }
-            }
-          });
-          if (vscode.workspace.workspaceFolders) {
-            vscode.workspace.workspaceFolders.forEach(folder => {
-              const wsHooksPath = path.join(folder.uri.fsPath, '.agents', 'hooks.json');
-              if (physicalPath.toLowerCase() !== wsHooksPath.toLowerCase()) {
-                quickPickItems.push({ label: `$(folder) Workspace: ${folder.name}`, description: wsHooksPath, targetPath: wsHooksPath });
-              }
-            });
-          }
-
-          const selected = await vscode.window.showQuickPick(quickPickItems, {
-            placeHolder: lang === 'ru' ? `Переместить хук "${hookName}" в:` : `Move hook "${hookName}" to:`
-          });
-
-          if (selected && selected.targetPath) {
-            await moveHook(hookName, physicalPath, selected.targetPath, lang);
-            vscode.window.showInformationMessage(lang === 'ru' ? `Хук "${hookName}" успешно перемещен.` : `Hook "${hookName}" successfully moved.`);
-            await notifyAndUpdate();
-          }
-        } catch (err) {
-          vscode.window.showErrorMessage(`Move error: ${err.message}`);
-        }
-        break;
-
-      case 'selectStorage':
-        const uri = await vscode.window.showOpenDialog({
-          canSelectFolders: true,
-          canSelectFiles: false,
-          canSelectMany: false,
-          openLabel: getTranslation('changeStorage', lang)
-        });
-        if (uri && uri[0]) {
-          const folderPath = uri[0].fsPath;
-          const activeDrive = path.parse(activePluginsPath).root.toLowerCase();
-          const storageDrive = path.parse(folderPath).root.toLowerCase();
-          const yes = lang === 'ru' ? 'Да' : 'Yes';
-          const no = lang === 'ru' ? 'Нет' : 'No';
-
-          if (activeDrive && storageDrive && activeDrive !== storageDrive) {
-            const warnText = getTranslation('differentDriveWarning', lang)
-              .replace('{storageDrive}', storageDrive.toUpperCase())
-              .replace('{activeDrive}', activeDrive.toUpperCase());
-            const driveChoice = await vscode.window.showWarningMessage(warnText, yes, no);
-            if (driveChoice !== yes) break;
-          }
-
-          const confirmText = getTranslation('confirmChangeStorage', lang);
-          const choice = await vscode.window.showWarningMessage(confirmText, yes, no);
-          if (choice === yes) {
-            const oldStoragePath = getGlobalStoragePath(context);
-            await context.globalState.update('storagePath', folderPath);
-            try {
-              await vscode.workspace.getConfiguration('antigravity-plugin-manager').update('storagePath', folderPath, vscode.ConfigurationTarget.Global);
-            } catch (e) {}
-
-            if (fs.existsSync(oldStoragePath) && oldStoragePath !== folderPath) {
-              const migrateChoice = await vscode.window.showInformationMessage(getTranslation('migrateOffer', lang), yes, no);
-              if (migrateChoice === yes) {
-                await migrateStorage(oldStoragePath, folderPath, lang);
-              }
-            }
-            onUpdate();
-          }
-        }
-        break;
-
-      case 'resolveConflict':
-        try {
-          await resolveConflict(message, lang);
-          await notifyAndUpdate();
-        } catch (e) {
-          vscode.window.showErrorMessage('Failed to resolve conflict: ' + e.message);
-        }
-        break;
-
-      case 'createItem':
-        try {
-          await createItem({
-            ...message,
-            activePluginsPath,
-            activeSkillsPath,
-            activeWorkflowsPath
-          }, lang);
-          await notifyAndUpdate();
-        } catch (e) {
-          vscode.window.showErrorMessage(getTranslation('errorCreate', lang).replace('{error}', e.message));
-        }
-        break;
-
-      case 'deleteItem':
-        try {
-          const deleted = await deleteItem(message.category, message.id, message.displayName, message.physicalPath, lang, activeSkillsPath);
-          if (deleted) await notifyAndUpdate();
-        } catch (e) {
-          vscode.window.showErrorMessage('Failed to delete item: ' + e.message);
-        }
-        break;
-
-      case 'openStorage':
-        if (!fs.existsSync(storagePath)) fs.mkdirSync(storagePath, { recursive: true });
-        await revealOrOpenFolder(storagePath);
-        break;
-
-      case 'openActive':
-      case 'openActiveFolder':
-      case 'openActivePluginsFolder':
-        if (!fs.existsSync(activePluginsPath)) fs.mkdirSync(activePluginsPath, { recursive: true });
-        await revealOrOpenFolder(activePluginsPath);
-        break;
-
-      case 'openActiveSkills':
-      case 'openActiveSkillsFolder':
-        if (!fs.existsSync(activeSkillsPath)) fs.mkdirSync(activeSkillsPath, { recursive: true });
-        await revealOrOpenFolder(activeSkillsPath);
-        break;
-
-      case 'openFolder':
-        if (message.path && fs.existsSync(message.path)) {
-          await revealOrOpenFolder(message.path);
-        } else {
-          vscode.window.showWarningMessage(
-            lang === 'ru'
-              ? `Папка не существует на диске: ${message.path || ''}`
-              : `Folder does not exist on disk: ${message.path || ''}`
-          );
-        }
-        break;
-
-      case 'openItemFolder':
-        let itemFolder = '';
-        if (message.physicalPath && fs.existsSync(message.physicalPath)) {
-          const stat = fs.statSync(message.physicalPath);
-          itemFolder = stat.isDirectory() ? message.physicalPath : path.dirname(message.physicalPath);
-        } else if (message.isLocal && message.physicalPath) {
-          itemFolder = message.physicalPath;
-        } else if (message.category === 'skill') {
-          itemFolder = message.isEnabled ? path.join(activeSkillsPath, message.id) : path.join(storageSkillsPath, message.id);
-        } else if (message.category === 'workflow') {
-          itemFolder = message.isEnabled ? activeWorkflowsPath : storageWorkflowsPath;
-        } else {
-          itemFolder = message.isEnabled ? path.join(activePluginsPath, message.id) : path.join(storagePluginsPath, message.id);
-          if (!message.isEnabled && !fs.existsSync(itemFolder)) {
-            const rootPath = path.join(storagePath, message.id);
-            if (fs.existsSync(rootPath)) itemFolder = rootPath;
-          }
-        }
-        if (fs.existsSync(itemFolder)) {
-          await revealOrOpenFolder(itemFolder);
-        } else {
-          vscode.window.showWarningMessage('Folder does not exist: ' + itemFolder);
-        }
-        break;
-
-      case 'openFile':
-      case 'openFileInEditor':
-        try {
-          let targetPath = message.physicalPath;
-          if (!targetPath && message.id) {
-            if (message.category === 'workflow') {
-              const activeWf = path.join(activeWorkflowsPath, message.id.endsWith('.md') ? message.id : `${message.id}.md`);
-              const storageWf = path.join(storageWorkflowsPath, message.id.endsWith('.md') ? message.id : `${message.id}.md`);
-              if (fs.existsSync(activeWf)) targetPath = activeWf;
-              else if (fs.existsSync(storageWf)) targetPath = storageWf;
-            } else if (message.category === 'skill') {
-              const activeSk = path.join(activeSkillsPath, message.id, 'SKILL.md');
-              const storageSk = path.join(storageSkillsPath, message.id, 'SKILL.md');
-              if (fs.existsSync(activeSk)) targetPath = activeSk;
-              else if (fs.existsSync(storageSk)) targetPath = storageSk;
-            }
-          }
-
-          if (targetPath && fs.existsSync(targetPath)) {
-            if (fs.statSync(targetPath).isDirectory()) {
-              const skillMd = path.join(targetPath, 'SKILL.md');
-              const pluginJson = path.join(targetPath, 'plugin.json');
-              if (fs.existsSync(skillMd)) {
-                targetPath = skillMd;
-              } else if (fs.existsSync(pluginJson)) {
-                targetPath = pluginJson;
-              }
-            }
-            const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(targetPath));
-            const extConfig = vscode.workspace.getConfiguration('antigravity-plugin-manager');
-            const openColumnPref = extConfig.get('editorOpenColumn', 'active');
-            let targetViewColumn = vscode.ViewColumn.Active;
-            if (openColumnPref === 'beside' && activePanel && activePanel.viewColumn) {
-              targetViewColumn = vscode.ViewColumn.Beside;
-            } else if (activePanel && activePanel.viewColumn) {
-              targetViewColumn = activePanel.viewColumn;
-            }
-            await vscode.window.showTextDocument(doc, { viewColumn: targetViewColumn, preview: false });
-          } else {
-            vscode.window.showWarningMessage('File does not exist: ' + (targetPath || message.physicalPath || ''));
-          }
-        } catch (err) {
-          vscode.window.showErrorMessage('Failed to open file in editor: ' + err.message);
-        }
-        break;
-
-      case 'savePluginMetadata':
-        try {
-          const pluginDir = message.physicalPath || (message.isEnabled ? path.join(activePluginsPath, message.id) : path.join(storagePluginsPath, message.id));
-          await savePluginMetadata(pluginDir, message.metadata || {}, lang);
-          await notifyAndUpdate();
-        } catch (e) {
-          vscode.window.showErrorMessage('Failed to save plugin metadata: ' + e.message);
-        }
-        break;
-
-      case 'editPluginMetadata':
-        try {
-          let pluginFolder = message.physicalPath || (message.isEnabled ? path.join(activePluginsPath, message.id) : path.join(storagePluginsPath, message.id));
-          if (!message.physicalPath && !message.isEnabled && !fs.existsSync(pluginFolder)) {
-            const rootPath = path.join(storagePath, message.id);
-            if (fs.existsSync(rootPath)) pluginFolder = rootPath;
-          }
-          let displayField = message.field;
-          if (message.field === 'displayName') displayField = getTranslation('metadataDisplayName', lang);
-          else if (message.field === 'name') displayField = getTranslation('metadataName', lang);
-          else if (message.field === 'description') displayField = getTranslation('metadataDescription', lang);
-          else if (message.field === 'version') displayField = getTranslation('metadataVersion', lang);
-          else if (message.field === 'author') displayField = getTranslation('metadataAuthor', lang);
-          else if (message.field === 'repository') displayField = getTranslation('labelRepository', lang);
-
-          const promptText = getTranslation('editMetadataPrompt', lang).replace('{field}', displayField);
-          const newValue = await vscode.window.showInputBox({ prompt: promptText, value: message.value || message.currentValue || '' });
-          if (newValue !== undefined) {
-            writePluginMetaField(pluginFolder, message.field, newValue);
-            await notifyAndUpdate();
-          }
-        } catch (e) {
-          vscode.window.showErrorMessage('Failed to update metadata: ' + e.message);
-        }
-        break;
-
-      case 'requestMove':
-      case 'requestMoveTargets': {
-        if (message.targetDir && message.physicalPath) {
-          const moveRes = await moveItem(message.physicalPath, message.targetDir, {
-            lang,
-            overwrite: !!message.overwrite,
-            category: message.category,
-            itemId: message.itemId,
-            enableInWorkspaceRoot: message.enableInWorkspaceRoot
-          });
-          if (!moveRes.success) {
-            if (moveRes.conflict) {
-              webview.postMessage({
-                command: 'moveConflict',
-                conflict: true,
-                message: moveRes.message,
-                filename: moveRes.filename,
-                targetPath: moveRes.targetPath
-              });
-              return;
-            }
-            vscode.window.showErrorMessage(moveRes.message || 'Protected resource cannot be moved');
-            webview.postMessage({
-              command: 'error',
-              message: moveRes.message || 'Protected resource cannot be moved'
-            });
-          } else {
-            await notifyAndUpdate(true);
-            webview.postMessage({
-              command: 'moveComplete',
-              filename: moveRes.filename
-            });
-            vscode.window.showInformationMessage(getTranslation('moveSuccess', lang).replace('{itemId}', moveRes.filename));
-          }
-        } else {
-          await executeRequestMove(message);
-        }
-        break;
-      }
-
-      case 'chooseCustomMoveFolder': {
-        try {
-          const uris = await vscode.window.showOpenDialog({
-            canSelectFiles: false,
-            canSelectFolders: true,
-            canSelectMany: false,
-            openLabel: lang === 'ru' ? 'Выбрать папку назначения' : 'Select Destination Folder'
-          });
-          if (uris && uris.length > 0) {
-            webview.postMessage({
-              command: 'customMoveFolderChosen',
-              folderPath: uris[0].fsPath
-            });
-          }
-        } catch (e) {
-          logDebug(`Error opening move folder dialog: ${e.message}`);
-        }
-        break;
-      }
-
-      case 'executeMove':
-      case 'moveItem': {
-        if (message.targetDir && message.physicalPath) {
-          const moveRes = await moveItem(message.physicalPath, message.targetDir, {
-            lang,
-            overwrite: !!message.overwrite,
-            category: message.category,
-            itemId: message.itemId,
-            enableInWorkspaceRoot: message.enableInWorkspaceRoot
-          });
-          if (!moveRes.success) {
-            if (moveRes.conflict) {
-              webview.postMessage({
-                command: 'moveConflict',
-                conflict: true,
-                message: moveRes.message,
-                filename: moveRes.filename,
-                targetPath: moveRes.targetPath
-              });
-              return;
-            }
-            vscode.window.showErrorMessage(moveRes.message || 'Failed to move resource');
-            webview.postMessage({
-              command: 'error',
-              message: moveRes.message || 'Failed to move resource'
-            });
-          } else {
-            await notifyAndUpdate(true);
-            webview.postMessage({
-              command: 'moveComplete',
-              filename: moveRes.filename
-            });
-            vscode.window.showInformationMessage(getTranslation('moveSuccess', lang).replace('{itemId}', moveRes.filename));
-          }
-        }
-        break;
-      }
-
-      case 'savePluginMetadata':
-        try {
-          const pluginDir = message.physicalPath || (message.id ? path.join(activePluginsPath, message.id) : '');
-          if (pluginDir) {
-            await savePluginMetadata(pluginDir, message.metadata || {}, lang);
-            await notifyAndUpdate();
-          }
-        } catch (err) {
-          vscode.window.showErrorMessage(`Failed to save plugin metadata: ${err.message}`);
-        }
-        break;
-
-      case 'updateSkillMarks':
-        try {
-          await updateSkillFileMarks(message.physicalPath, message.patch || {}, lang);
-          await notifyAndUpdate();
-        } catch (err) {
-          vscode.window.showErrorMessage(`Failed to update SKILL.md marks: ${err.message}`);
-        }
-        break;
-
-      case 'openExternalUrl':
-        if (message.url) {
-          vscode.env.openExternal(vscode.Uri.parse(message.url));
-        }
-        break;
+        },
+        openFile: (filePath) => openFileInVsCodeEditor(filePath),
+        openExternalUrl: (url) => vscode.env.openExternal(vscode.Uri.parse(url)),
+        promptChoice: (warnMsg, buttons) => vscode.window.showWarningMessage(warnMsg, { modal: true }, ...buttons),
+        notifyInfo: (msg) => vscode.window.showInformationMessage(msg),
+        notifyWarn: (msg) => vscode.window.showWarningMessage(msg),
+        notifyError: (msg) => vscode.window.showErrorMessage(msg)
+      });
+    } catch (err) {
+      logDebug(`IPC Handler error [${message.command}]: ${err.message}`);
+      vscode.window.showErrorMessage(err.message);
+      webview.postMessage({ command: 'error', message: err.message });
+      onUpdate();
     }
   });
 }
@@ -1755,10 +611,6 @@ function activate(context) {
   const activePluginsPath = getActivePluginsPath();
   const activeSkillsPath = getActiveSkillsPath();
   const activeWorkflowsPath = getActiveWorkflowsPath();
-  const storagePath = getGlobalStoragePath(context);
-  const storagePluginsPath = getStorageSubpath(storagePath, 'plugins');
-  const storageSkillsPath = getStorageSubpath(storagePath, 'skills');
-  const storageWorkflowsPath = getStorageSubpath(storagePath, 'workflows');
 
   [
     activePluginsPath, activeSkillsPath, activeWorkflowsPath
@@ -1841,10 +693,6 @@ function activate(context) {
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand('antigravity-plugin-manager.selectStorage', () => {
-      if (activePanel) activePanel.webview.postMessage({ command: 'selectStorage' });
-      else if (provider && provider._view) provider._view.webview.postMessage({ command: 'selectStorage' });
-    }),
     vscode.commands.registerCommand('antigravity-plugin-manager.openConfigJson', () => {
       const cfgPath = getAntigravityConfigPath();
       if (fs.existsSync(cfgPath)) {
@@ -1916,8 +764,11 @@ function activate(context) {
           const updates = await checkAllUpdates(allPlugins, context);
           broadcastToAllWebviews({ command: 'updatesChecked', updatesState: updates });
           if (updates.totalAvailableUpdates > 0) {
+            const curLang = getActiveLanguage();
             vscode.window.showInformationMessage(
-              `Antigravity: ${updates.totalAvailableUpdates} plugin update(s) available!`
+              curLang === 'ru'
+                ? `Antigravity: доступно обновлений плагинов: ${updates.totalAvailableUpdates}!`
+                : `Antigravity: ${updates.totalAvailableUpdates} plugin update(s) available!`
             );
           }
         } catch (e) {
@@ -1930,8 +781,7 @@ function activate(context) {
 
   vscode.workspace.onDidChangeConfiguration(e => {
     const activeLang = getActiveLanguage();
-    if (e.affectsConfiguration('antigravity-plugin-manager.storagePath') || 
-        e.affectsConfiguration('antigravity-plugin-manager.language') ||
+    if (e.affectsConfiguration('antigravity-plugin-manager.language') ||
         e.affectsConfiguration('antigravity-plugin-manager.editorOpenColumn')) {
       if (activePanel) {
         activePanel.webview.html = getHtmlContentShared(activePanel.webview, context, activeLang);
@@ -1957,25 +807,12 @@ function deactivate() {
 
 function getHtmlContentShared(webview, context, lang) {
   const extPath = context && context.extensionPath ? context.extensionPath : __dirname;
-  const htmlPath = path.join(extPath, 'webview', 'index.html');
-  const cssPath = path.join(extPath, 'webview', 'style.css');
-
-  let html = fs.readFileSync(htmlPath, 'utf8');
-  const css = fs.readFileSync(cssPath, 'utf8');
-  const js = getWebviewScript(path.join(extPath, 'webview'));
-
   const configLang = vscode.workspace.getConfiguration('antigravity-plugin-manager').get('language', 'auto');
-  
-  // Hydrate all tokens, labels, and language settings from SSOT engine
-  html = hydrateWebviewHtml(html, lang, configLang);
-
-  const activeLangTranslations = translations[lang] || translations['en'] || {};
-  const i18nScript = `<script>\nwindow.LANG = ${JSON.stringify(lang)};\nwindow.I18N = ${JSON.stringify(activeLangTranslations)};\n</script>`;
-
-  html = html.replace('<!-- INJECT_STYLE -->', `<style>\n${css}\n</style>`);
-  html = html.replace('<!-- INJECT_SCRIPT -->', `${i18nScript}\n<script>\n${js}\n</script>`);
-
-  return html;
+  return hostController.composeHydratedWebviewHtml({
+    webviewDir: path.join(extPath, 'webview'),
+    lang,
+    configLang
+  });
 }
 
 module.exports = {

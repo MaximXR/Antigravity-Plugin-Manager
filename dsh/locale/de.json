@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Projekt-Plugins & Skills (AI Plugin Manager)",
+    "description": "Einheitlicher Manager für Plugins, Skills, Regeln und den gemeinsamen Host-MCP-Pool (cache-stabile Modi Lazy/Brief/Eager + Chat-Tool-Kontextinspektor)."
+  }
+}

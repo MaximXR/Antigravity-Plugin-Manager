@@ -75,13 +75,6 @@ function toggleDetailLayoutMode() {
 }
 window.toggleDetailLayoutMode = toggleDetailLayoutMode;
 
-function openConnectedFolder(folderPath) {
-  if (folderPath) {
-    vscode.postMessage({ command: 'openFolder', path: folderPath });
-  }
-}
-window.openConnectedFolder = openConnectedFolder;
-
 // Wire DOM Event Listeners
 function attachEventListeners() {
   // Global & Workspace JSON configuration files
@@ -113,39 +106,6 @@ function attachEventListeners() {
     vscode.postMessage({ command: 'openAgentsFolder', workspaceRoot: wsRoot });
   });
 
-  // Explicit Global Connect buttons
-  document.getElementById('btn-connect-plugins-global')?.addEventListener('click', () => {
-    vscode.postMessage({ command: 'connectFolder', type: 'plugins', scope: 'global' });
-  });
-
-  document.getElementById('btn-connect-skills-global')?.addEventListener('click', () => {
-    vscode.postMessage({ command: 'connectFolder', type: 'skills', scope: 'global' });
-  });
-
-  // Explicit Workspace Connect buttons
-  document.getElementById('btn-connect-plugins-project')?.addEventListener('click', () => {
-    const wsRoot = getActiveWorkspaceRoot();
-    vscode.postMessage({ command: 'connectFolder', type: 'plugins', scope: 'workspace', workspaceRoot: wsRoot });
-  });
-
-  document.getElementById('btn-connect-skills-project')?.addEventListener('click', () => {
-    const wsRoot = getActiveWorkspaceRoot();
-    vscode.postMessage({ command: 'connectFolder', type: 'skills', scope: 'workspace', workspaceRoot: wsRoot });
-  });
-
-  // Fallback legacy connect buttons
-  document.getElementById('btn-connect-plugins')?.addEventListener('click', () => {
-    vscode.postMessage({ command: 'connectFolder', type: 'plugins' });
-  });
-
-  document.getElementById('btn-connect-skills')?.addEventListener('click', () => {
-    vscode.postMessage({ command: 'connectFolder', type: 'skills' });
-  });
-
-  document.getElementById('btn-select-storage')?.addEventListener('click', () => {
-    vscode.postMessage({ command: 'selectStorage' });
-  });
-
   document.getElementById('btn-open-active')?.addEventListener('click', () => {
     vscode.postMessage({ command: 'openActive' });
   });
@@ -154,15 +114,7 @@ function attachEventListeners() {
     vscode.postMessage({ command: 'openActiveSkills' });
   });
 
-  document.getElementById('btn-open-storage')?.addEventListener('click', () => {
-    vscode.postMessage({ command: 'openStorage' });
-  });
-
   document.getElementById('btn-refresh')?.addEventListener('click', (e) => {
-    triggerRefresh(e.currentTarget);
-  });
-
-  document.getElementById('btn-detail-refresh')?.addEventListener('click', (e) => {
     triggerRefresh(e.currentTarget);
   });
 
@@ -212,25 +164,58 @@ function attachEventListeners() {
     triggerCheckUpdates(e.currentTarget);
   });
 
-  // Quick Dismiss for Live Context Modal (backdrop pointerdown guard + Escape)
-  const liveModalEl = document.getElementById('live-context-modal');
-  if (liveModalEl) {
+  // Unified Quick Dismiss for all modals (backdrop pointerdown guard + LIFO Escape)
+  const isCreateModalDirty = () => {
+    const textIds = ['create-name', 'create-display-name', 'create-description', 'create-author', 'create-repository'];
+    if (textIds.some((id) => Boolean(document.getElementById(id)?.value.trim()))) return true;
+    const ver = document.getElementById('create-version')?.value.trim();
+    if (ver && ver !== '1.0.0') return true;
+    const chkIds = ['create-scripts', 'create-examples', 'create-docs', 'create-resources'];
+    return chkIds.some((id) => Boolean(document.getElementById(id)?.checked));
+  };
+
+  const canDismissPluginUpdateModal = () => !document.getElementById('btn-cancel-update')?.disabled;
+
+  const modalConfigs = [
+    { id: 'delete-confirm-modal', close: () => typeof closeDeleteConfirmModal === 'function' && closeDeleteConfirmModal() },
+    { id: 'app-update-modal', close: () => typeof closeAppUpdateModal === 'function' && closeAppUpdateModal() },
+    { id: 'plugin-update-modal', close: () => typeof closePluginUpdateModal === 'function' && closePluginUpdateModal(), canDismiss: canDismissPluginUpdateModal },
+    { id: 'move-modal', close: () => typeof closeMoveModal === 'function' && closeMoveModal() },
+    { id: 'live-context-modal', close: () => typeof closeLiveContextModal === 'function' && closeLiveContextModal() },
+    { id: 'create-modal', close: () => typeof closeCreateModal === 'function' && closeCreateModal(), canDismiss: () => !isCreateModalDirty() }
+  ];
+
+  modalConfigs.forEach(({ id, close, canDismiss }) => {
+    const modalEl = document.getElementById(id);
+    if (!modalEl) return;
     let backdropPointerDown = false;
-    liveModalEl.addEventListener('pointerdown', (e) => {
-      backdropPointerDown = (e.target === liveModalEl);
+    modalEl.addEventListener('pointerdown', (e) => {
+      backdropPointerDown = (e.target === modalEl);
     });
-    liveModalEl.addEventListener('click', (e) => {
-      if (backdropPointerDown && e.target === liveModalEl) {
-        closeLiveContextModal();
+    modalEl.addEventListener('click', (e) => {
+      if (backdropPointerDown && e.target === modalEl) {
+        if (!canDismiss || canDismiss()) {
+          close();
+        }
       }
       backdropPointerDown = false;
     });
-  }
+  });
+
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      const lm = document.getElementById('live-context-modal');
-      if (lm && lm.style.display !== 'none') {
-        closeLiveContextModal();
+    if (e.key !== 'Escape') return;
+    if (typeof closeAllConnectMenus === 'function' && closeAllConnectMenus()) {
+      e.preventDefault();
+      return;
+    }
+    for (const { id, close, canDismiss } of modalConfigs) {
+      const el = document.getElementById(id);
+      if (el && el.style.display && el.style.display !== 'none') {
+        if (!canDismiss || canDismiss()) {
+          e.preventDefault();
+          close();
+        }
+        return;
       }
     }
   });

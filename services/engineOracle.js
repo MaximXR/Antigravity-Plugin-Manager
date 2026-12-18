@@ -45,6 +45,7 @@ function computePluginMtimeSignature(pluginDir) {
     pluginDir,
     path.join(pluginDir, 'plugin.json'),
     path.join(pluginDir, 'mcp_config.json'),
+    path.join(pluginDir, '.mcp.json'),
     path.join(pluginDir, 'mcp.json'),
     path.join(pluginDir, 'hooks.json'),
     path.join(pluginDir, 'AGENTS.md'),
@@ -126,8 +127,14 @@ async function refreshEngineOracleAsync(plugins = [], options = {}) {
   if (_refreshInFlight && !force) {
     return _refreshInFlight;
   }
+  const prevInFlight = _refreshInFlight;
 
   const runTask = async () => {
+    if (force && prevInFlight) {
+      try {
+        await prevInFlight;
+      } catch (_) {}
+    }
     const now = Date.now();
     let updated = false;
 
@@ -193,11 +200,14 @@ async function refreshEngineOracleAsync(plugins = [], options = {}) {
     };
   };
 
-  _refreshInFlight = runTask().finally(() => {
-    _refreshInFlight = null;
+  const currentTask = runTask().finally(() => {
+    if (_refreshInFlight === currentTask) {
+      _refreshInFlight = null;
+    }
   });
+  _refreshInFlight = currentTask;
 
-  return _refreshInFlight;
+  return currentTask;
 }
 
 function invalidateEngineOracleCache() {
@@ -332,18 +342,16 @@ function applyEngineOracleToData(data, targetOverride = null) {
     }
   }
 
-  // C. Propagate plugin-level findings down to individual plugin rules and plugin skills
-  for (const r of rules) {
-    if (!r || !r.isPlugin || !r.pluginId) continue;
-    const parent = pluginMapById.get(r.pluginId);
-    if (!parent || !parent.physicalPath) continue;
+  // C. Propagate plugin-level findings down to individual plugin rules and plugin skills (including nested parent.rules / parent.skills)
+  const isSkipFinding = (f) =>
+    f.severity === 'error' ||
+    /^(skipped|never loaded):/i.test(String(f.message || '').trim());
+
+  const applyRuleFindings = (r, parent) => {
     const relFromPlugin = path.relative(parent.physicalPath, r.physicalPath).replace(/\\/g, '/').toLowerCase();
     const matched = (parent.engineFindings || []).filter((f) => String(f.file || '').replace(/\\/g, '/').toLowerCase() === relFromPlugin);
     if (matched.length > 0) {
       r.engineFindings = matched;
-      const isSkipFinding = (f) =>
-        f.severity === 'error' ||
-        /^(skipped|never loaded):/i.test(String(f.message || '').trim());
       if (matched.some(isSkipFinding)) {
         r.isSkippedByEngine = true;
         r.skipReason = r.skipReason || 'engine_validate_error';
@@ -351,12 +359,9 @@ function applyEngineOracleToData(data, targetOverride = null) {
         r.isEnabled = false;
       }
     }
-  }
+  };
 
-  for (const s of skills) {
-    if (!s || !s.isPlugin || !s.pluginId) continue;
-    const parent = pluginMapById.get(s.pluginId);
-    if (!parent || !parent.physicalPath) continue;
+  const applySkillFindings = (s, parent) => {
     const relDirFromPlugin = path.relative(parent.physicalPath, s.physicalPath).replace(/\\/g, '/').toLowerCase();
     const matched = (parent.engineFindings || []).filter((f) => {
       const fNorm = String(f.file || '').replace(/\\/g, '/').toLowerCase();
@@ -364,14 +369,36 @@ function applyEngineOracleToData(data, targetOverride = null) {
     });
     if (matched.length > 0) {
       s.engineFindings = matched;
-      const isSkipFinding = (f) =>
-        f.severity === 'error' ||
-        /^(skipped|never loaded):/i.test(String(f.message || '').trim());
       if (matched.some(isSkipFinding)) {
         s.isSkippedByEngine = true;
         s.engineErrorText = matched.map((f) => f.message).join('; ');
+        s.isEnabled = false;
       }
     }
+  };
+
+  for (const p of plugins) {
+    if (!p || !p.physicalPath || !Array.isArray(p.engineFindings) || p.engineFindings.length === 0) continue;
+    for (const r of p.rules || []) {
+      if (r && r.physicalPath) applyRuleFindings(r, p);
+    }
+    for (const s of p.skills || []) {
+      if (s && s.physicalPath) applySkillFindings(s, p);
+    }
+  }
+
+  for (const r of rules) {
+    if (!r || !r.isPlugin || !r.pluginId) continue;
+    const parent = pluginMapById.get(r.pluginId);
+    if (!parent || !parent.physicalPath) continue;
+    applyRuleFindings(r, parent);
+  }
+
+  for (const s of skills) {
+    if (!s || !s.isPlugin || !s.pluginId) continue;
+    const parent = pluginMapById.get(s.pluginId);
+    if (!parent || !parent.physicalPath) continue;
+    applySkillFindings(s, parent);
   }
 
   return {

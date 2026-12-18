@@ -150,11 +150,10 @@ describe('State Sync, Config Precedence & Path Boundary Suite', () => {
   });
 
   test('config.json plugins.<dir>.enabled overrides plugin.json disabled state in scanner', () => {
-    const cfgPath = fsUtils.getAntigravityConfigPath();
-    let backupCfg = null;
-    if (fs.existsSync(cfgPath)) {
-      backupCfg = fs.readFileSync(cfgPath, 'utf8');
-    }
+    const origHomedir = os.homedir;
+    const sandboxHome = path.join(tmpDir, 'sandbox-home');
+    fs.mkdirSync(path.join(sandboxHome, '.gemini', 'config'), { recursive: true });
+    os.homedir = () => sandboxHome;
 
     try {
       const testPluginRoot = path.join(tmpDir, 'test-plugins');
@@ -206,9 +205,7 @@ describe('State Sync, Config Precedence & Path Boundary Suite', () => {
       assert.strictEqual(foundShippedOffIde.isEnabled, false, 'IDE (.vsix): respects plugin.json disabled:true regardless of config.json');
     } finally {
       fsUtils.setRuntimeTarget(null);
-      if (backupCfg !== null) {
-        fs.writeFileSync(cfgPath, backupCfg, 'utf8');
-      }
+      os.homedir = origHomedir;
     }
   });
 

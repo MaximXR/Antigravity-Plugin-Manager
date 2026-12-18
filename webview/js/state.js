@@ -38,16 +38,29 @@ function copyText(btn, text) {
 }
 window.copyText = copyText;
 
+/**
+ * Escapes a value for safe interpolation inside a single-quoted JS string literal
+ * embedded within a double-quoted HTML event attribute: e.g. `onclick="fn('${escapeQuotes(val)}')"`.
+ * For plain HTML attributes (`title="..."`, `href="..."`, `value="..."`) use `escapeHtml(val)`.
+ */
 function escapeQuotes(str) {
   if (str === null || str === undefined) return '';
   if (typeof str === 'object') {
     str = str.name || str.displayName || JSON.stringify(str);
   }
   str = String(str);
-  return str.replace(/\\/g, '\\\\')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#39;')
-            .replace(/`/g, '\\`');
+  return str
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/`/g, '\\`')
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 }
 window.escapeQuotes = escapeQuotes;
 
@@ -130,7 +143,6 @@ function getActiveWorkspaceRoot() {
 window.getActiveWorkspaceRoot = getActiveWorkspaceRoot;
 
 // Common DOM Elements
-const storagePathDisplay = document.getElementById('storage-path-display');
 const valPlugins = document.getElementById('val-plugins');
 const valSkills = document.getElementById('val-skills');
 const valRules = document.getElementById('val-rules');

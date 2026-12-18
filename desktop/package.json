@@ -1,7 +1,7 @@
 {
   "name": "antigravity-plugin-manager-desktop",
   "productName": "AI Skill & Plugin Manager Desktop",
-  "version": "1.2.28-dev",
+  "version": "1.2.28",
   "description": "Standalone desktop AI context manager for Antigravity 2.0 and CLI",
   "main": "main.js",
   "author": "MaximXR",
@@ -9,7 +9,7 @@
   "scripts": {
     "start": "electron .",
     "build": "electron-builder --win",
-    "syntax-check": "node -c main.js preload.js services/projects.js ../services/shared-core/index.cjs ../services/dshAdapter.js ../services/vscodeShim.js ../services/fsUtils.js ../services/engineOracle.js ../services/scanners.js ../services/actions.js ../services/updater.js ../webview/js/state.js ../webview/js/syncEta.js ../webview/js/ipc.js ../webview/js/controls.js ../webview/js/actions.js ../webview/js/pluginDetails.js ../webview/js/cards.js ../webview/js/activeContext.js ../webview/js/modals.js ../webview/js/main.js ../locales/translations.js && node -e \"const fsUtils = require('../services/fsUtils'); const path = require('path'); const script = fsUtils.getWebviewScript(path.join(__dirname, '../webview')); const fs = require('fs'); fs.writeFileSync('temp_bundle_check.js', script); require('child_process').execSync('node -c temp_bundle_check.js'); fs.unlinkSync('temp_bundle_check.js'); console.log('Concatenated webview bundle check: PASS');\"",
+    "syntax-check": "node -e \"const fs = require('fs'); const path = require('path'); const vm = require('vm'); const files = ['../extension.js','main.js','appPaths.js','preload.js','services/projects.js','../services/shared-core/index.cjs','../services/webviewAssembler.js','../services/antigravityConfigs.js','../services/moveDestinations.js','../services/hostController.js','../services/dshAdapter.js','../services/vscodeShim.js','../services/fsUtils.js','../services/engineOracle.js','../services/scanners.js','../services/actions.js','../services/updater.js','../webview/js/state.js','../webview/js/syncEta.js','../webview/js/ipc.js','../webview/js/controls.js','../webview/js/actions.js','../webview/js/pluginDetails.js','../webview/js/cards.js','../webview/js/activeContext.js','../webview/js/modals.js','../webview/js/main.js','../locales/translations.js']; for (const rel of files) { const full = path.resolve(__dirname, rel); const code = fs.readFileSync(full, 'utf8').replace(/^#!.*\\r?\\n/, ''); new vm.Script(code, { filename: full }); } const fsUtils = require('../services/fsUtils'); const bundle = fsUtils.getWebviewScript(path.resolve(__dirname, '../webview')); new vm.Script(bundle, { filename: 'webview-concatenated-bundle.js' }); console.log('Syntax check PASS (' + files.length + ' modules + concatenated webview bundle)');\"",
     "test": "node test/run_tests.js",
     "test:smoke": "electron . --smoke-test"
   },
@@ -25,6 +25,7 @@
     },
     "files": [
       "main.js",
+      "appPaths.js",
       "preload.js",
       "services/**/*",
       {
@@ -52,7 +53,7 @@
         "from": "../resources",
         "to": "resources",
         "filter": [
-          "**/*"
+          "icon.png"
         ]
       }
     ],

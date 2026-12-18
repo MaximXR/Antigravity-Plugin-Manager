@@ -28,7 +28,7 @@
 1. **Хост DSH тянет в себя второй экземпляр домена.** `dsh/host/webview-rpc.js:20` грузит `services/dshAdapter.js` через `vendor.js`, и в одном процессе работают **две независимые реализации одной предметной области** — `services/dshAdapter.js` и `dsh/host/{catalog,profile,manager,routes}.js`. Они не просто дублируются: они **уже расходятся семантикой** (валидация режима MCP, нормализация имён серверов, путь проектного манифеста, резолв профиля).
 2. **Старый слой остался.** Ядро появилось, а его предшественники в `fsUtils.js` и `dsh/host/util.js` не удалены: `parseFrontmatter`, `writeFileAtomicSync`, `stripFrontmatter`, `canonicalPath`, `DEDICATED_MCP_FILES` существуют в 2–5 копиях с разным поведением.
 
-Плюс накопился слой мёртвого кода и хардкода, характерный для быстрого слияния трёх целей сборки: недостижимые `case` в IPC-роутерах (3 шт.), неподключённые тест-файлы, зашитые пути машины автора (`C:\Users\sss77`, `E:\Program Files\DeepSeekHarness`, `E:\AI\plugins-*`) в **публикуемом** npm-пакете и тестах, ~64–82 неиспользуемых i18n-ключа и ~26–28 неиспользуемых CSS-классов.
+Плюс накопился слой мёртвого кода и хардкода, характерный для быстрого слияния трёх целей сборки: недостижимые `case` в IPC-роутерах (3 шт.), неподключённые тест-файлы, зашитые пути машины автора (`%USERPROFILE%`, `E:\Program Files\DeepSeekHarness`, `E:\AI\plugins-*`) в **публикуемом** npm-пакете и тестах, ~64–82 неиспользуемых i18n-ключа и ~26–28 неиспользуемых CSS-классов.
 
 **Самое опасное** (реальные баги, а не техдолг):
 
@@ -43,6 +43,8 @@
 ---
 
 ## 2. Что подтверждено лично (а не только агентами)
+
+> Срез на ревизию 13.12.2026. Часть пунктов уже исправлена параллельной правкой — актуальный статус в §12.
 
 ```
 desktop/main.js   case 'removeCustomWorkspaceFolder' → 1149, 1414   (дубль)
@@ -79,7 +81,7 @@ dsh/vendor/** ↔ services|webview|locales             SHA-256 совпадаю�
 | 3-tier проекция | `collectDshData` `dshAdapter.js:495-819` | `manager.prepareManifestContext` `manager.js:486-596` | две независимые сборки `setBases/skillBases/liveGlobal*` + `buildSwitchView/buildMcpModeView` |
 | Путь манифеста проекта | `dshAdapter.js:269` (`.dsh/sets.json`) | `manager.js:483` (`settings.manifestName`) | при нестандартном `manifestName` UI показывает пустые переключатели |
 
-**Почему это не косметика:** обе ветки живут одновременно — iframe шлёт `setDshMcpMode` с `writeToFile:true` (`webview/js/cards.js:556` → `webview-rpc.js:536` → adapter), а HTTP-маршрут `/api/project-sets/mcp-mode` идёт в `catalog.writeSetMcpConfigMode` (`manager.js:1417`). Desktop-путь (`desktop/main.js:255,1041`) вообще вызывает adapter без `explicitPaths` — 1-клик-инсталлятор может поставить пакет в профиль, который запущенный DSH не использует.
+**Почему это не косметика:** для режима MCP и источников обе ветки живут одновременно — iframe шлёт `setDshMcpMode` с `writeToFile:true` (`webview/js/cards.js:556` → `webview-rpc.js:536` → adapter), а HTTP-маршрут `/api/project-sets/mcp-mode` идёт в `catalog.writeSetMcpConfigMode` (`manager.js:1417`). Для глобальных/проектных тумблеров живой писатель один — `manager.writeGlobal/writeManifest`, копии в adapter вызываются только тестом (`writeDshGlobalSwitch`/`writeDshProjectSwitch` — мёртвый дубль, см. §4). Отдельно: Desktop-путь (`desktop/main.js:255,1041`) вызывает adapter без `explicitPaths` — 1-клик-инсталлятор может поставить пакет в профиль, который запущенный DSH не использует.
 
 **Направление правки:** оставить один домен. Практичный минимум — перевести `dshAdapter` на вызовы `manager.*` (adapter уже грузится хостом, `webview-rpc.js:19-24`), а смену режима MCP вынести в `shared-core` как чистую функцию `applyMcpModeToServerContainer(doc, mode)`; `writeDshGlobalSwitch`/`writeDshProjectSwitch` удалить.
 
@@ -144,14 +146,14 @@ dsh/vendor/** ↔ services|webview|locales             SHA-256 совпадаю�
 | `case 'editPluginMetadata'` + вся цепочка | `extension.js:1557`, `desktop/main.js:1631`, `webview-rpc.js:792`; `actions.js:207` `editMetadata` → `modals.js:289` → `enterHeroEditMode` (`pluginDetails.js:1154`) | UI шлёт только `savePluginMetadata` |
 | `case 'dshSavePanelTheme'` | `webview-rpc.js:895` | клиент пишет тему через `POST /ui-prefs` (`panel.js:267`); ветку прогоняет только `verify-state-dir.mjs:768` — недостижимый из клиента дублирующий путь (severity низкая, покрыт тестом) |
 | `case 'savePluginMetadata'` (второй) | `extension.js:1681` | недостижим (первый — 1547) |
-| Поля роутера | `mcp-router.js:626` `pendingRebuildReason`, `:966` `lastFallbackDigest` | записываются, не читаются |
-| `preferVendor` + экспорты `vendor.js` | `vendor.js:26-48` | опция никем не передаётся; `VENDOR_ROOT`/`MONOREPO_ROOT`/`DSH_PACKAGE_ROOT` — без внешних потребителей. **`artifactCore` — используется** (`catalog.js:33,37` обращаются к нему как к namespace), см. §11 |
+| Поле роутера | `mcp-router.js:626` `pendingRebuildReason` | только присваивается (190, 619, 626), ни одного чтения. `lastFallbackDigest` — **живой** fallback-дедуп (читается в 909, сравнивается в 942), см. §11 |
+| Экспорты `vendor.js` и `mcp-router.js` | `vendor.js:15-48`, `mcp-router.js:42` | `VENDOR_ROOT`/`MONOREPO_ROOT`/`DSH_PACKAGE_ROOT`/`hasMonorepoSources` — без внешних потребителей; `estimateTokens`/`utf8Bytes`/`formatBriefToolLine`/`formatHotEagerToolBlock` не импортируются за пределами своего файла. Опция `preferVendor` **используется** (`verify-state-dir.mjs:56,63`), `artifactCore` — тоже (`catalog.js:33,37`), см. §11 |
 | UI-остатки DSH-клиента | `ui-store.js:188` `pendingPanelTab`; `styles.css.js:75,64` (`.psx-pill-off`, `.psx-banner.psx-error`) | |
 | `dsh/locale/{ru,en}.json` | 1 блок `meta`, ни одной UI-строки | **не мёртвый:** читается самим DSH (`dsh-plugin-detail` → `locale/${name}.json` для `meta.detail`), но UI-строк в нём нет — см. §11 |
 | Клиентские кэши | `cards.js` — неиспользуемые i18n-ключи (по разным методикам 64–82, ≈140 строк en+ru), 26–28 неиспользуемых CSS-классов, legacy-слушатели для 4 несуществующих id (`main.js:137-157`; в том же блоке есть 2 живых листенера — удалять блок целиком нельзя) | оценка скриптовой сверкой (492 ключа на язык / 306 классов), выборочно подтверждено |
 | Тесты | `desktop/test/test_helper.js` (882 строки) и `test_ui_move.js` не подключены к `run_tests.js`; `--tier=2|3|4` не находит ни одного файла и выходит с кодом 0 | ложнозелёный CI |
 | Негативные assert-ы (НЕ мёртвые) | `verify-panel-render.mjs:143-145` (`!includes('SetRow')` и т.п.) | проверка идёт по **свежесобранному** `client.js`, поэтому возврат legacy-модуля в `MODULES` её уронит — рабочая регресс-защита, удалять не нужно (см. §11) |
-| Устаревшая копия плагина | `E:\User\Documents\deepseek-harness\default-workspace\plugins\project-sets` | профиль DSH больше на неё не ссылается (см. §8) |
+| Устаревшая копия плагина | `%DSH_WORKSPACE%\plugins\project-sets` | профиль DSH больше на неё не ссылается (см. §8) |
 
 ---
 
@@ -161,7 +163,7 @@ dsh/vendor/** ↔ services|webview|locales             SHA-256 совпадаю�
 | :--- | :--- | :--- |
 | `version: '1.2.28'` | `dsh/host/mcp-pool.js:588` | `dsh/package.json` = `1.2.28-dev`; в `profile.js:18-28` есть чтение собственного манифеста. Строка уходит в `initialize` MCP-хендшейка |
 | `E:\AI\plugins-corp/plugins/plugins-external` | `dsh/index.js:25`, `dsh/cordis.patch.yml:9`, `dsh/verify-store-skills.mjs:16` | публикуемый дефолт: у любого пользователя появляются чужие хранилища |
-| `C:\Users\sss77\.dsh\profiles\web` | `dsh/verify-state-dir.mjs:28` | литерал вводит в заблуждение (резолвер `harnessHomeOf()` в файле уже используется, строки 97/107, и сьют от него не падает — `looksLikeProfileDir` синтаксический); реальная непортируемость сьюта — литералы `E:\AI\...` (строки 115-128, 268-286) |
+| `%USERPROFILE%\.dsh\profiles\web` | `dsh/verify-state-dir.mjs:28` | литерал вводит в заблуждение (резолвер `harnessHomeOf()` в файле уже используется, строки 97/107, и сьют от него не падает — `looksLikeProfileDir` синтаксический); реальная непортируемость сьюта — литералы `E:\AI\...` (строки 115-128, 268-286) |
 | `E:\Program Files\DeepSeekHarness` | `verify-store-skills.mjs:22`, `verify-mcp-pool.mjs:276` | `DSH_HOME`/`harnessHomeOf()` |
 | `24000` | `webview/js/cards.js:435,447` | `RULE_PER_FILE_BYTE_LIMIT` (`fsUtils.js:649`), уже отдаётся в payload (`scanners.js:1943`) |
 | `'http://127.0.0.1:3080'` | `dshAdapter.js:51` и `desktop/main.js:1054` | `dshAdapter.getDshWebUrl()`/`DSH_WEB_URL` |
@@ -179,7 +181,7 @@ dsh/vendor/** ↔ services|webview|locales             SHA-256 совпадаю�
 
 | Модуль | Проблема |
 | :--- | :--- |
-| `dsh/host/webview-rpc.js` (994 строки) | одновременно: композиция HTML бандла (111-181), диспетчер ~50 RPC-команд (352-984), запуск `explorer.exe`/PowerShell (43-95), HTTP-ответы, выбор папки. Плюс **циклический импорт** `routes.js:15` ↔ `webview-rpc.js:14` (работает лишь потому, что `readRequestBody` вызывается внутри async-функций) |
+| `dsh/host/webview-rpc.js` (994 строки) | одновременно: композиция HTML бандла (111-181), диспетчер ~50 RPC-команд (352-984), запуск `explorer.exe`/PowerShell (43-95), HTTP-ответы, выбор папки. Плюс **циклический импорт** `routes.js:15` ↔ `webview-rpc.js:14` — сегодня он разрешается детерминированно (hoisting функций + live bindings ESM), но зависимость от порядка инициализации остаётся |
 | `webview/js/pluginDetails.js` | `renderPluginDetailsView` = строки 135-975 (≈840 строк, ~70 % файла) |
 | `services/dshAdapter.js` | `collectDshData` — 325 строк: детект установки + резолв путей + чтение 3 JSON + скан каталогов/навыков + правила + MCP + статистика + UI-payload |
 | `dsh/host/manager.js` (59 КБ) | монтирование rules/skills, обёртка `preStep`, жизненный цикл агентов, обработчики мутаций, кэши |
@@ -209,7 +211,7 @@ dsh/vendor/** ↔ services|webview|locales             SHA-256 совпадаю�
 ## 8. Замечания вне репозитория (среда DSH)
 
 1. **Живой плагин — именно этот `dsh/`.** Профиль `web` содержит `"@maximxr/dsh-project-sets": "link:E:/_project_soft/Antigravity Plugin Manager/dsh"` (`profiles/web/package.json:23,55`) и junction в `node_modules/@maximxr/dsh-project-sets` → эта папка.
-2. **Старая копия осиротела:** `E:\User\Documents\deepseek-harness\default-workspace\plugins\project-sets` больше нигде не зарегистрирована (в профиле только `@maximxr/…`), но содержит полный набор `host/*`, `client.js`, `verify-*` — это ~40 файлов мёртвого дубля плагина, который легко принять за живой.
+2. **Старая копия осиротела:** `%DSH_WORKSPACE%\plugins\project-sets` больше нигде не зарегистрирована (в профиле только `@maximxr/…`), но содержит полный набор `host/*`, `client.js`, `verify-*` — это ~40 файлов мёртвого дубля плагина, который легко принять за живой.
 3. **Битые симлинки в профиле:** `node_modules/@local/dsh-russian-lang-git` и `node_modules/@local/plugin-provisioner` ссылаются на несуществующие пути (rg падает на них с `os error 2`), при этом `cordis.patch.yml` содержит ряды `dsh-russian-lang-git` и `plugin-provisioner` — плагины молча не активируются.
 4. `dsh/vendor/**` (≈700 КБ) сейчас **побайтово совпадает** с источниками (SHA-256 по 15 файлам), т.е. дрейфа нет; но это gitignored-артефакт, обновляемый только `build.mjs`, и `vendor/services/{actions,updater,engineOracle,scanners,fsUtils}.js` вендорятся целиком, хотя нужны лишь частично.
 
@@ -236,7 +238,7 @@ dsh/vendor/** ↔ services|webview|locales             SHA-256 совпадаю�
 
 **P2 — чистота (большой объём, низкий риск)**
 
-12. Мёртвый код: `scanConflicts`, неиспользуемые импорты `scanners.js`, реэкспорты `MCP_MODES`/`frontmatterBoolean`, поля `mcp-router`, `preferVendor`, `pendingPanelTab`, `.psx-pill-off`, `editPluginMetadata`-цепочка, legacy-DOM-слушатели, 71 i18n-ключ, 28 CSS-классов.
+12. Мёртвый код: `scanConflicts`, неиспользуемые импорты `scanners.js`, реэкспорты `MCP_MODES`/`frontmatterBoolean`, поле `pendingRebuildReason`, неиспользуемые экспорты `vendor.js`/`mcp-router.js`, `pendingPanelTab`, `.psx-pill-off`, `editPluginMetadata`-цепочка и дублирующий `case 'dshSavePanelTheme'`, legacy-DOM-слушатели (кроме двух живых), ~64–82 i18n-ключа, ~26–28 CSS-классов. **Не трогать:** `artifactCore`, `preferVendor`, `lastFallbackDigest`, `dsh/locale/*.json`, негативные assert-ы в `verify-panel-render.mjs` — они рабочие (см. §11).
 13. Тесты: подключить или удалить `test_helper.js`/`test_ui_move.js`; починить `--tier` (падать при 0 тестов); заменить хардкод `sss77`/`DeepSeekHarness`/`E:\AI` на `harnessHomeOf()`/`mkdtempSync`.
 14. Хардкод: `24000`, `3080`, `'brief'`, `settings.idleRebuildMs`, `warmupBudgetMs`/`fiberDisposeBudgetMs`, дефолт `storeDirs` — в конфиг/ядро.
 15. SRP: разбить `webview-rpc.js` (HTTP-обвязка → `host/http.js`), `renderPluginDetailsView`, `collectDshData`; вынести общие webview-хелперы (`getScopeBadgeHtml`, `buildTieredGroups`, `normalizeRepoUrl`); заменить 25 копий init-payload замыканием.
@@ -252,3 +254,67 @@ dsh/vendor/** ↔ services|webview|locales             SHA-256 совпадаю�
 - Внешние (не из монорепо) клиенты HTTP-API плагина — от этого зависит вердикт «роуты мёртвые».
 - Формат путей от `pick-folder.ps1` — от него зависит реальность расхождения сравнения путей клиент/хост.
 - Динамически собираемые CSS-классы/строки локализации вне `webview/js` (оценки консервативные).
+
+---
+
+## 11. Поправки после адверсариальной проверки
+
+Две группы верификаторов (A: L1–L3, 38 находок; B: L4–L6, 37 находок) перепроверили каждую находку по коду с собственным grep. Итог: **refuted — 1, partial — 12**, остальные подтверждены. Ниже — что именно исправлено в отчёте.
+
+| Было | Стало | Почему |
+| :--- | :--- | :--- |
+| «`fsUtils.parseFrontmatter` не понимает `>-`/`|-`» | теряет только **цифровые** индикаторы (`>2`, `|2`, `>-2`); обычные `>-`/`|-` он разбирает | регексп `/^[|>][-+]?$/` матчит `>-` (проверено прямым тестом); расхождения по BOM и `{}` vs `undefined` остаются в силе |
+| «`artifactCore` из `vendor.js` без потребителей» | **опровергнуто:** `catalog.js:33,37` вызывают `artifactCore.sourceRows/sourceDocument` | объект используется как namespace; реально мёртвые — `VENDOR_ROOT`/`MONOREPO_ROOT`/`DSH_PACKAGE_ROOT`/`hasMonorepoSources` |
+| «опция `preferVendor` никем не передаётся» | используется `verify-state-dir.mjs:56,63` | это тестовый путь; мёртвы только `estimateTokens`/`utf8Bytes`/форматтеры `mcp-router.js` |
+| «мёртвые поля `pendingRebuildReason` и `lastFallbackDigest`» | мёртво только `pendingRebuildReason` | `lastFallbackDigest` читается в `mcp-router.js:909` и сравнивается в 942 — рабочий fallback-дедуп |
+| «`dsh/locale/*.json` — мёртвый каталог» | **не мёртвый:** DSH сам читает `locale/<name>.json` (`dsh-plugin-detail` → `meta.detail`) | удаление `export`/`files` сломает локализацию карточки плагина; верно лишь то, что UI-строк в файлах нет |
+| «assert-ы `!includes('SetRow')` не могут упасть» | **рабочая регресс-проверка:** идёт по свежесобранному `client.js` | возврат legacy-модуля в `MODULES` её уронит — удалять не нужно |
+| «версии разошлись» (в `build.bat`-синхронизаторе) | сейчас **синхронны** (`1.2.28-dev` во всех трёх манифестах) | подтверждён риск дрейфа, а не текущее расхождение; расхождение `mcp-pool.js:588` (`'1.2.28'`) с манифестом — реальное |
+| «`dshSavePanelTheme` — мёртвый код, severity high» | дублирующий путь, **покрытый** `verify-state-dir.mjs:768`; severity низкая | недостижим из клиента, но тестируется |
+| «adapter и manager — два живых писателя глобальных тумблеров» | `writeDshGlobalSwitch`/`writeDshProjectSwitch` в проде не вызываются вовсе | дублирование с *мёртвой* копией: живой писатель только `manager.writeGlobal/writeManifest` |
+| «в `mcp-pool.js` повторён резолв профиля» | дублируется только разбор `ctx.baseUrl/baseDir/$DSH_PROFILE_DIR` | сам алгоритм (`looksLikeProfileDir`, приоритет, degrade) в `mcp-pool` не повторён |
+| «`harnessHomeOf` не используется в `verify-state-dir.mjs`» | используется (строки 97, 107); сьют от литерала профиля не падает | реальная непортируемость — литералы `E:\AI\...` в том же файле |
+| «`projectRow`/манифест-проекция не читаются» | **живые** через `GET /state` (`client.js:1618,2517`, `webview-rpc.js:221`) | мёртвые — именно семь `POST`-роутов |
+| «циклический импорт работает случайно» | разрешается детерминированно (hoisting + live bindings ESM) | зависимость от порядка инициализации всё равно остаётся техдолгом |
+| «71 i18n-ключ / 28 CSS-классов» | 64–82 ключа и 26–28 классов в зависимости от методики | суть подтверждена, числа уточнены; для `24000` дополнительно: литерал «24» есть и в строке перевода `pillTruncated` |
+
+Подтверждены без изменений (в т.ч. все high-находки): дубли `case` в `desktop/main.js` и `extension.js`, двойная запись режима MCP, двойные мутаторы `sources.json`, расхождение разбора `mcp_config.json` (`normalizeServerName`/`disabledTools`), два резолвера профиля, `collectDshData` против `prepareManifestContext`, неатомарные записи JSON, хардкод `E:\AI\*` в публикуемом `cordis.patch.yml`, `version: '1.2.28'` в MCP-хендшейке, `sss77`/`DeepSeekHarness` в тестах, мёртвый `--tier`, неподключённые `test_helper.js`/`test_ui_move.js`, 25 копий `buildDshWebviewInitPayload`, `renderPluginDetailsView` на ~840 строк, DSH-схема в общем `cards.js`.
+
+---
+
+## 12. Статус на 14.12.2026, 01:30 (повторный аудит)
+
+После сдачи отчёта в репозитории шла параллельная правка (последние изменения — 14.12 в 01:25). Повторная проверка по коду:
+
+### Уже исправлено
+
+| Пункт плана | Что сделано | Подтверждение |
+| :--- | :--- | :--- |
+| P0-1 дубли `case` | каждый `case` теперь ровно один раз | `desktop/main.js:1397,1707`, `extension.js:1563` |
+| P0-2 атомарность | `actions.js` — 10 вызовов `writeJsonAtomicSync`, 0 прямых `fs.writeFileSync`; `desktop/services/projects.js` — 0 прямых | grep по репозиторию |
+| P0-3 единый `parseFrontmatter` | `fsUtils.js:230` — тонкая обёртка над `sharedArtifactCore.parseFrontmatter` (с предварительной зачисткой leading-комментариев) | `fsUtils.js:233` |
+| P0-2/10 атомарная запись в ядре | `fsUtils.js:929` делегирует в `sharedArtifactCore.writeFileAtomicSync`; `saveAntigravityConfig` → `writeJsonAtomicSync` | `fsUtils.js:930,936` |
+| P0-5 версия | литерал `'1.2.28'` из `mcp-pool.js` убран (вхождений `1.2.2*` нет) | grep |
+| P1-10 `DEDICATED_MCP_FILES` | список берётся из ядра: `[...sharedArtifactCore.DEDICATED_MCP_FILES]` | `fsUtils.js:661` |
+| P2-14 дефолт хранилищ | `DEFAULT_STORE_DIRS = []`; машинные пути убраны и из `cordis.patch.yml` | `dsh/index.js:25`, grep `E:\AI` |
+| P2-12 мёртвый код (часть) | `scanConflicts` удалён; реэкспорт `MCP_MODES` удалён; `editPluginMetadata` вычищен из трёх хостов (остался только в `desktop/test/test_helper.js:675`) | grep |
+
+### Осталось (по убыванию важности)
+
+| Пункт | Находка | Текущее состояние |
+| :--- | :--- | :--- |
+| P1-7 | Двойная запись режима MCP в `mcp_config.json` | `dshAdapter.js:861` (`writeDshMcpMode`, живой вызов из `webview-rpc.js:536`) против `catalog.js:314` (`writeSetMcpConfigMode`): по-прежнему две реализации с разной валидацией и без read-back у adapter |
+| P1-6 | Мёртвые дублёры домена | `writeDshGlobalSwitch` (`dshAdapter.js:828`) и `writeDshProjectSwitch` (`:844`) вызываются только из `desktop/test/multi_env_and_shared_core.test.js:169,173` |
+| P1-9 | Разбор `mcp_config.json` | `readSetMcpDetails` (`dshAdapter.js:276`) без `normalizeServerName`/`disabledTools`/отбраковки — при том что в `catalog.js:47,101,399` нормализация есть |
+| P1-8 | Второй резолвер профиля | `resolveDshStatePaths` (`dshAdapter.js:205`) и `profile.js` по-прежнему расходятся правилами |
+| P1-6 | `collectDshData` против `prepareManifestContext` | обе проекции живы (`dshAdapter.js:499`, `webview-rpc.js:268`, `manager.js:486`) |
+| P1-10 | `stripFrontmatter` | копия в `dsh/host/util.js:211` используется `manager.js:48,932` и `skills.js:7,40`, хотя ядро экспортирует свою (`index.cjs:125`) |
+| P2-15 | `openConnectedFolder` | определена дважды: `webview/js/controls.js:379` и `webview/js/main.js:78` |
+| P2-15 | 25 копий `buildDshWebviewInitPayload` | без изменений (`dsh/host/webview-rpc.js`) |
+| P2-12 | `dshSavePanelTheme`, `pendingRebuildReason` | дублирующий путь записи темы (`webview-rpc.js:878`) и write-only поле (`mcp-router.js:190,639,646`) на месте |
+| P2-13 | Тесты | `test_helper.js`/`test_ui_move.js` по-прежнему не подключены к `run_tests.js`; хардкод `sss77` (`verify-state-dir.mjs:28`) и `DeepSeekHarness` (`verify-store-skills.mjs:22`, `verify-mcp-pool.mjs:276`) |
+| P2-12 | Остаток legacy-цепочки | `editMetadata` (`webview/js/actions.js:237`) никем не вызывается, а его fallback `openEditPluginModal` (`modals.js:293`) шлёт уже удалённую команду |
+
+**Вывод:** блок P0 закрыт почти полностью; центр тяжести сместился на P1 (сведение DSH-домена к одному владельцу) и на P2-чистку тестовой инфраструктуры. Правки в перечисленных файлах нельзя вести параллельно с текущей сессией правок — нужна координация.
+
+

@@ -22,8 +22,8 @@ try {
     $dialog.FileName = $fileName
     $dialog.Filter = "$filterName|*.*"
 
-    if (Test-Path -LiteralPath "E:\AI") {
-        $dialog.InitialDirectory = "E:\AI"
+    if ($env:APM_INITIAL_DIR -and (Test-Path -LiteralPath $env:APM_INITIAL_DIR)) {
+        $dialog.InitialDirectory = $env:APM_INITIAL_DIR
     }
 
     $result = $dialog.ShowDialog($form)

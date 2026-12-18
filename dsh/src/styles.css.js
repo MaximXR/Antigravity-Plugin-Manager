@@ -61,7 +61,6 @@ const STYLE = `
   border-left-width:3px; border-left-color:var(--dsw-alias-state-success-primary);
   color:var(--dsw-alias-label-primary); box-shadow:var(--dsw-elevation-prominent); pointer-events:auto; }
 .psx-banner.psx-ok { border-left-color:var(--dsw-alias-state-success-primary); }
-.psx-banner.psx-error { border-left-color:var(--dsw-alias-state-error-primary); color:var(--dsw-alias-label-primary); }
 .psx-toast-close { border:none; background:transparent; color:var(--dsw-alias-label-secondary);
   cursor:pointer; font-size:12px; line-height:1; padding:2px 4px; border-radius:4px; flex:0 0 auto; }
 .psx-toast-close:hover { background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); }
@@ -72,7 +71,6 @@ const STYLE = `
   padding:2px 7px; border-radius:12px; cursor:help; white-space:nowrap;
   background:var(--dsw-alias-bg-layer-2); border:1px solid currentColor; }
 .psx-pill-on { color:var(--dsw-alias-state-success-primary); }
-.psx-pill-off { color:var(--dsw-alias-state-error-primary); }
 .psx-pill-idle { color:var(--dsw-alias-state-idle-primary); }
 .psx-dot { width:6px; height:6px; border-radius:50%; background:currentColor; flex:0 0 auto; }
 .psx-switch { display:inline-flex; align-items:center; gap:7px; font-size:11px; cursor:pointer;
@@ -119,7 +117,7 @@ const STYLE = `
   max-height:320px; overflow:auto; }
 
 .psx-group-card { overflow:hidden; }
-.psx-group-card.psx-group-accent-direct { border-left:3px solid var(--dsw-alias-state-warn-primary); }
+.psx-group-card.psx-group-accent-direct { border-left:3px solid var(--dsw-alias-state-success-primary); }
 .psx-group-card.psx-group-accent-tail { border-left:3px solid var(--dsw-alias-state-success-primary); }
 .psx-group-card.psx-group-accent-deferred { border-left:3px solid var(--dsw-alias-state-warn-primary); }
 .psx-group-card.psx-group-accent-builtin { border-left:3px solid var(--dsw-alias-border-l2); }
@@ -138,11 +136,7 @@ const STYLE = `
 .psx-zone-label { font-size:10.5px; font-weight:700; letter-spacing:.06em; text-transform:uppercase;
   color:var(--dsw-alias-label-secondary); white-space:nowrap; }
 
-.psx-chat-identity { display:flex; flex-direction:column; gap:4px; margin-top:6px; }
-.psx-chat-title-line { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; }
-.psx-chat-title { font-size:16px; font-weight:700; line-height:1.25; color:var(--dsw-alias-label-primary); }
 .psx-chat-uuid { font-size:11px; font-family:monospace; font-weight:400; color:var(--dsw-alias-label-secondary); }
-.psx-chat-project { font-size:12px; font-weight:400; color:var(--dsw-alias-label-secondary); }
 .psx-chat-project-name { font-family:monospace; font-weight:500; color:var(--dsw-alias-label-secondary); }
 
 .psx-header-btn { position:relative; display:inline-flex; align-items:center; justify-content:center;

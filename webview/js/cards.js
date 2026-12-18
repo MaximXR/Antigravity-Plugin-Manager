@@ -113,14 +113,21 @@ function resolveItemRepoUrl(item) {
   }
 
   let label = url;
-  const ghMatch = url.match(/(?:github\.com[/:]|git@github\.com:)([^/]+)\/([^/.]+)(?:\.git)?/i);
+  const ghMatch = url.match(/(?:github\.com[/:]|git@github\.com:)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?(?:[/?#].*)?$/i);
   if (ghMatch) {
     label = `${ghMatch[1]}/${ghMatch[2]}`;
+    url = `https://github.com/${ghMatch[1]}/${ghMatch[2]}`;
   } else {
     label = url.replace(/^https?:\/\//, '').replace(/\/$/, '');
   }
 
-  const href = url.startsWith('http') ? url : `https://${url}`;
+  const href = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+  try {
+    const parsed = new URL(href);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  } catch (_) {
+    return null;
+  }
   return { url: href, label: label };
 }
 window.resolveItemRepoUrl = resolveItemRepoUrl;
@@ -364,7 +371,7 @@ function getStatusPillHtml(item, category, currentWs) {
     : (variant === 'warning' ? 'dot-warning' : (variant === 'manual' ? 'dot-manual' : 'dot-inactive'));
 
   return `
-    <span class="card-status-pill ${variant}" title="${escapeQuotes(tooltip)}">
+    <span class="card-status-pill ${variant}" title="${escapeHtml(tooltip)}">
       <span class="status-dot ${dotClass}"></span>
       <span>${escapeHtml(label)}</span>
       <span class="status-help-q">?</span>
@@ -378,7 +385,7 @@ function getEngineAuxPillsHtml(item, category) {
   const pills = [];
 
   const makeAuxPill = (variant, icon, text, tip) => `
-    <span class="card-status-pill aux-pill ${variant}" title="${escapeQuotes(tip)}">
+    <span class="card-status-pill aux-pill ${variant}" title="${escapeHtml(tip)}">
       ${icon ? `<span>${icon}</span>` : ''}
       <span>${escapeHtml(text)}</span>
       <span class="status-help-q">?</span>
@@ -430,9 +437,10 @@ function getEngineAuxPillsHtml(item, category) {
       }
     }
     if (item.isTruncated && item.effectiveBytes > 0) {
+      const ruleByteCap = window.RULE_PER_FILE_BYTE_LIMIT || 24000;
       const totalKb = Math.round(item.effectiveBytes / 1000);
       const cutKb = Math.max(1, Math.round((item.truncatedBytes || 0) / 1000));
-      const pct = item.loadedPercent || Math.round((24000 / item.effectiveBytes) * 100);
+      const pct = item.loadedPercent || Math.round((ruleByteCap / item.effectiveBytes) * 100);
       pills.push(makeAuxPill(
         'warning',
         '✂️',
@@ -442,9 +450,10 @@ function getEngineAuxPillsHtml(item, category) {
     }
   } else if (category === 'skill') {
     if (item.isTruncated && item.bodyBytes > 0) {
+      const skillByteCap = window.RULE_PER_FILE_BYTE_LIMIT || 24000;
       const totalKb = Math.round(item.bodyBytes / 1000);
       const cutKb = Math.max(1, Math.round((item.truncatedBytes || 0) / 1000));
-      const pct = item.loadedPercent || Math.round((24000 / item.bodyBytes) * 100);
+      const pct = item.loadedPercent || Math.round((skillByteCap / item.bodyBytes) * 100);
       pills.push(makeAuxPill(
         'warning',
         '✂️',
@@ -509,6 +518,55 @@ function getEngineAuxPillsHtml(item, category) {
 }
 window.getEngineAuxPillsHtml = getEngineAuxPillsHtml;
 
+const CARD_ICONS = {
+  copy: '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>',
+  editor: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>',
+  folder: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>',
+  github: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path></svg>',
+  githubSm: '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path></svg>',
+  external: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>',
+  move: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 8 21 12 17 16"></polyline><line x1="3" y1="12" x2="21" y2="12"></line></svg>',
+  trash: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>'
+};
+window.CARD_ICONS = CARD_ICONS;
+
+function renderCardIconBtn(iconKey, title, onclickJs, extraClass = '') {
+  return `<button class="card-action-btn${extraClass ? ' ' + extraClass : ''}" title="${escapeHtml(title)}" onclick="${onclickJs}">${CARD_ICONS[iconKey] || iconKey}</button>`;
+}
+window.renderCardIconBtn = renderCardIconBtn;
+
+function renderCopyBtnHtml(textToCopy, titleText) {
+  return `<button class="copy-name-btn" onclick="copyText(this, '${escapeQuotes(textToCopy)}')" title="${escapeHtml(titleText)}">${CARD_ICONS.copy}</button>`;
+}
+window.renderCopyBtnHtml = renderCopyBtnHtml;
+
+function renderRepoChipHtml(repoInfo) {
+  if (!repoInfo) return '';
+  return `<a class="plugin-hero-repo-chip" href="${escapeHtml(repoInfo.url)}" target="_blank" onclick="event.stopPropagation(); openExternalUrl('${escapeQuotes(repoInfo.url)}', event);" style="text-decoration: none; font-size: 10px; padding: 1px 7px; display: inline-flex; align-items: center; gap: 4px;" title="${escapeHtml(repoInfo.url)}">${CARD_ICONS.githubSm}<span>${escapeHtml(repoInfo.label)}</span><span style="opacity: 0.8; font-size: 9px;">↗</span></a>`;
+}
+window.renderRepoChipHtml = renderRepoChipHtml;
+
+function renderProjectOverrideControlHtml({ activeWs, physicalPath, itemId, overrideState, onWarnTitle, fnName, stopProp = true }) {
+  const isAuto = overrideState === 'none';
+  const isForcedOn = overrideState === 'enabled';
+  const isForcedOff = overrideState === 'disabled';
+  const prefix = stopProp ? 'event.stopPropagation(); ' : '';
+  const wsQ = escapeQuotes(activeWs);
+  const pathQ = escapeQuotes(physicalPath);
+  const idQ = escapeQuotes(itemId);
+  return `
+    <div class="project-segmented-control" title="${t('tooltipProjectSegmented', 'Project override: Default, Force On, or Force Off')}">
+      <span class="project-seg-label">${t('projectPrefix', 'Проект:')}</span>
+      <div class="project-seg-group">
+        <button class="project-seg-btn ${isAuto ? 'active' : ''}" title="${t('tooltipSegAuto', 'Default: Inherits global status')}" onclick="${prefix}${fnName}('${wsQ}', '${pathQ}', '${idQ}', 'reset')">${t('optAuto', 'По умолч.')}</button>
+        <button class="project-seg-btn seg-on ${isForcedOn ? 'active' : ''}" title="${escapeHtml(onWarnTitle || t('tooltipSegOn', 'Force enable for this project'))}" onclick="${prefix}${fnName}('${wsQ}', '${pathQ}', '${idQ}', 'enable')">✓ ${t('optOn', 'Вкл')}</button>
+        <button class="project-seg-btn seg-off ${isForcedOff ? 'active' : ''}" title="${t('tooltipSegOff', 'Force disable for this project')}" onclick="${prefix}${fnName}('${wsQ}', '${pathQ}', '${idQ}', 'disable')">✕ ${t('optOff', 'Выкл')}</button>
+      </div>
+    </div>
+  `;
+}
+window.renderProjectOverrideControlHtml = renderProjectOverrideControlHtml;
+
 function renderDshMcpModeRowHtml(p) {
   if (activeRuntimeTarget !== 'dsh' || !p || !p.hasMcp || !p.dshMcpModeView) return '';
   const mv = p.dshMcpModeView;
@@ -553,7 +611,7 @@ function renderDshMcpModeRowHtml(p) {
         </div>
       ` : ''}
       ${p.canWriteMcpFile ? `
-        <button type="button" class="dsh-mcp-save-file-btn" title="${escapeQuotes(t('dshMcpSaveToFileTip', 'Записать выбранный режим MCP прямо в mcp_config.json плагина'))}" onclick="setDshMcpMode('${escapeQuotes(p.id)}', 'file', '${escapeQuotes(mv.effective || 'brief')}', true, '${escapeQuotes(p.physicalPath || '')}', '${escapeQuotes(p.mcpConfigFile || '')}')">
+        <button type="button" class="dsh-mcp-save-file-btn" title="${escapeHtml(t('dshMcpSaveToFileTip', 'Записать выбранный режим MCP прямо в mcp_config.json плагина'))}" onclick="setDshMcpMode('${escapeQuotes(p.id)}', 'file', '${escapeQuotes(mv.effective || 'brief')}', true, '${escapeQuotes(p.physicalPath || '')}', '${escapeQuotes(p.mcpConfigFile || '')}')">
           ${t('dshMcpSaveToFile', '💾 В файл')}
         </button>
       ` : ''}
@@ -578,20 +636,17 @@ function renderPluginCard(p, idx) {
   if (!isDshRO && workspaceFoldersList.length > 0 && !p.isLocal && !isBuiltinPlugin && p.physicalPath) {
     const currentWs = getActiveWorkspaceRoot();
     const overrideState = p.projectOverride || (p.projectActive === true ? 'enabled' : (p.projectActive === false ? 'disabled' : 'none'));
-    const isAuto = overrideState === 'none';
-    const isForcedOn = overrideState === 'enabled';
-    const isForcedOff = overrideState === 'disabled';
-
-    projectOverrideHtml = `
-      <div class="project-segmented-control" title="${t('tooltipProjectSegmented', 'Project override: Default, Force On, or Force Off')}">
-        <span class="project-seg-label">${t('projectPrefix', 'Проект:')}</span>
-        <div class="project-seg-group">
-          <button class="project-seg-btn ${isAuto ? 'active' : ''}" title="${t('tooltipSegAuto', 'Default: Inherits global status')}" onclick="event.stopPropagation(); togglePluginProject('${escapeQuotes(currentWs)}', '${escapeQuotes(p.physicalPath)}', '${escapeQuotes(p.id)}', 'reset')">${t('optAuto', 'По умолч.')}</button>
-          <button class="project-seg-btn seg-on ${isForcedOn ? 'active' : ''}" title="${p.source === 'global' && !p.isGloballyEnabled ? t('tooltipPluginSegOnGlobalDisabledWarn', 'Внимание: плагин отключен глобально. Из-за ядра Antigravity в дефолтной папке проект не сможет его загрузить. Переместите в библиотеку [→]') : t('tooltipSegOn', 'Force enable for this project')}" onclick="event.stopPropagation(); togglePluginProject('${escapeQuotes(currentWs)}', '${escapeQuotes(p.physicalPath)}', '${escapeQuotes(p.id)}', 'enable')">✓ ${t('optOn', 'Вкл')}</button>
-          <button class="project-seg-btn seg-off ${isForcedOff ? 'active' : ''}" title="${t('tooltipSegOff', 'Force disable for this project')}" onclick="event.stopPropagation(); togglePluginProject('${escapeQuotes(currentWs)}', '${escapeQuotes(p.physicalPath)}', '${escapeQuotes(p.id)}', 'disable')">✕ ${t('optOff', 'Выкл')}</button>
-        </div>
-      </div>
-    `;
+    projectOverrideHtml = renderProjectOverrideControlHtml({
+      activeWs: currentWs,
+      physicalPath: p.physicalPath,
+      itemId: p.id,
+      overrideState,
+      onWarnTitle: p.source === 'global' && !p.isGloballyEnabled
+        ? t('tooltipPluginSegOnGlobalDisabledWarn', 'Внимание: плагин отключен глобально. Из-за ядра Antigravity в дефолтной папке проект не сможет его загрузить. Переместите в библиотеку [→]')
+        : t('tooltipSegOn', 'Force enable for this project'),
+      fnName: 'togglePluginProject',
+      stopProp: true
+    });
   }
 
   let scopeBadgeHtml = '';
@@ -635,12 +690,7 @@ function renderPluginCard(p, idx) {
           <div class="plugin-name" style="margin-bottom: 4px; display: inline-flex; align-items: center; gap: 6px;">
             <span class="card-index-num">#${idx}</span>
             <span class="plugin-title-text clickable" onclick="openPluginDetails('${escapeQuotes(p.id)}')" title="${t('openPluginDetails', 'Manage Plugin')}: ${escapeHtml(p.displayName)}" style="cursor: pointer; font-weight: 700;">${escapeHtml(p.displayName)}</span>
-            <button class="copy-name-btn" onclick="copyText(this, '${escapeQuotes(p.name || p.displayName)}')" title="${t('copyName', 'Copy name')}">
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-              </svg>
-            </button>
+            ${renderCopyBtnHtml(p.name || p.displayName, t('copyName', 'Copy name'))}
           </div>
           
           <div class="card-status-subrow">
@@ -654,69 +704,47 @@ function renderPluginCard(p, idx) {
               <button class="btn-update-now" onclick="openPluginUpdateModal('${escapeQuotes(p.id)}', event)">
                 ⚡ ${t('updateNow', 'Update')}
               </button>
-              ${updateInfo.repoUrl ? `
-                <a class="btn-update-changelog" href="${escapeQuotes(updateInfo.repoUrl)}" target="_blank" onclick="event.stopPropagation()">
+              ${updateInfo.repoUrl && /^https?:\/\//i.test(updateInfo.repoUrl) ? `
+                <a class="btn-update-changelog" href="${escapeHtml(updateInfo.repoUrl)}" target="_blank" onclick="openExternalUrl('${escapeQuotes(updateInfo.repoUrl)}', event)">
                   ↗ ${t('viewChangelog', 'Changelog')}
                 </a>
               ` : ''}
             </div>
           ` : ''}
 
-          <div class="plugin-desc" id="desc-${p.id}" title="${escapeHtml(p.description || '')}">
+          <div class="plugin-desc" id="desc-${escapeHtml(p.id)}" title="${escapeHtml(p.description || '')}">
             ${escapeHtml(p.description) || t('noDescription', 'No description.')}
           </div>
         </div>
         
         <div class="card-right-group">
           <div class="card-actions-top">
-            <button class="card-action-btn" title="${t('openPluginJson', 'Open plugin.json')}" onclick="openFileInEditor('plugin', '${escapeQuotes(p.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-                <line x1="16" y1="13" x2="8" y2="13"></line>
-                <line x1="16" y1="17" x2="8" y2="17"></line>
-                <polyline points="10 9 9 9 8 9"></polyline>
-              </svg>
-            </button>
-            <button class="card-action-btn" title="${t('openFolder', 'Open Folder')}" onclick="openItemFolder('plugin', '${p.id}', ${p.isEnabled}, ${p.isLocal ? 'true' : 'false'}, '${escapeQuotes(p.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-              </svg>
-            </button>
+            ${renderCardIconBtn('editor', t('openPluginJson', 'Open plugin.json'), `openFileInEditor('plugin', '${escapeQuotes(p.physicalPath)}')`)}
+            ${renderCardIconBtn('folder', t('openFolder', 'Open Folder'), `openItemFolder('plugin', '${escapeQuotes(p.id)}', ${p.isEnabled}, ${p.isLocal ? 'true' : 'false'}, '${escapeQuotes(p.physicalPath)}')`)}
           </div>
           <div class="card-actions-middle">
             ${isDshRO ? `
-              <span class="card-badge-status" title="${escapeQuotes(t('dshReadOnlyBannerText', ''))}">🔒 DSH</span>
+              <span class="card-badge-status" title="${escapeHtml(t('dshReadOnlyBannerText', ''))}">🔒 DSH</span>
             ` : (p.isLocal ? `
               <span class="card-badge-status">Workspace</span>
             ` : (isBuiltinPlugin && p.canToggleGlobal === false ? `
               <span class="card-badge-status">${t('badgeBuiltin', 'Built-in')}</span>
             ` : `
-              <div id="switch-container-${p.id}">
+              <div id="switch-container-${escapeHtml(p.id)}">
                 <label class="switch" title="${p.source === 'global' && (p.isEnabledForProject || p.projectOverride === 'enabled') ? t('tooltipPluginGlobalToggleProjectWarn', 'Внимание: плагин подключен к проекту. Глобальное отключение заблокирует его и в проекте!') : ''}">
                   <input type="checkbox" ${p.isGloballyEnabled ? 'checked' : ''} onchange="togglePluginGlobal('${escapeQuotes(p.id)}', this.checked, '${escapeQuotes(p.physicalPath || '')}')">
                   <span class="slider"></span>
                 </label>
               </div>
-              <div id="loader-${p.id}" style="display: none; padding-right: 6px;">
+              <div id="loader-${escapeHtml(p.id)}" style="display: none; padding-right: 6px;">
                 <div class="spinner-small"></div>
               </div>
             `))}
           </div>
           <div class="card-actions-bottom">
             ${!isDshRO && !isBuiltinPlugin && !p.isProtected ? `
-              <button class="card-action-btn plugin-move-btn" title="${t('move', 'Move')}" onclick="moveItem('${p.id}', 'plugin', null, ${p.isEnabled}, ${p.isLocal ? 'true' : 'false'}, '${escapeQuotes(p.physicalPath)}')">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <polyline points="17 8 21 12 17 16"></polyline>
-                  <line x1="3" y1="12" x2="21" y2="12"></line>
-                </svg>
-              </button>
-              <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteItem('plugin', '${p.id}', '${escapeQuotes(p.displayName)}', '${escapeQuotes(p.physicalPath)}')">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
-                  <polyline points="3 6 5 6 21 6"></polyline>
-                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                </svg>
-              </button>
+              ${renderCardIconBtn('move', t('move', 'Move'), `moveItem('${escapeQuotes(p.id)}', 'plugin', null, ${p.isEnabled}, ${p.isLocal ? 'true' : 'false'}, '${escapeQuotes(p.physicalPath)}')`, 'plugin-move-btn')}
+              ${renderCardIconBtn('trash', t('deleteBtn', 'Delete'), `deleteItem('plugin', '${escapeQuotes(p.id)}', '${escapeQuotes(p.displayName)}', '${escapeQuotes(p.physicalPath)}')`)}
             ` : ''}
           </div>
         </div>
@@ -797,6 +825,7 @@ function renderRuleCard(r, idx) {
   const repoInfo = resolveItemRepoUrl(r);
   const ruleFileName = r.physicalPath ? r.physicalPath.split(/[\/\\]/).pop() : (r.name || r.displayName);
   const ruleTag = '@' + ruleFileName;
+  const isDshRO = typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode();
 
   return `
     <div class="glass-card plugin-card ${getCardStateClass(r)}">
@@ -805,12 +834,7 @@ function renderRuleCard(r, idx) {
           <div class="plugin-name" style="margin-bottom: 4px; display: inline-flex; align-items: center; gap: 6px;">
             <span class="card-index-num">#${idx}</span>
             <span class="plugin-title-text clickable" onclick="openFileInEditor('rule', '${escapeQuotes(r.physicalPath)}')" title="${escapeHtml(r.displayName || r.name)}" style="cursor: pointer; font-weight: 700;">${escapeHtml(r.displayName || r.name)}</span>
-            <button class="copy-name-btn" onclick="copyText(this, '${escapeQuotes(ruleTag)}')" title="${t('copyRuleTag', 'Copy context tag (@rule)')}">
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-              </svg>
-            </button>
+            ${renderCopyBtnHtml(ruleTag, t('copyRuleTag', 'Copy context tag (@rule)'))}
           </div>
           <div class="card-status-subrow">
             ${getStatusPillHtml(r, 'rule')}
@@ -821,73 +845,24 @@ function renderRuleCard(r, idx) {
         
         <div class="card-right-group">
           <div class="card-actions-top">
-            <button class="card-action-btn" title="${t('openInEditor', 'Open in Editor')}" onclick="openFileInEditor('rule', '${escapeQuotes(r.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-                <line x1="16" y1="13" x2="8" y2="13"></line>
-                <line x1="16" y1="17" x2="8" y2="17"></line>
-                <polyline points="10 9 9 9 8 9"></polyline>
-              </svg>
-            </button>
-            ${repoInfo ? `
-              <button class="card-action-btn" title="GitHub: ${escapeHtml(repoInfo.label)}" onclick="event.stopPropagation(); openExternalUrl('${escapeQuotes(repoInfo.url)}', event)">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path>
-                </svg>
-              </button>
-            ` : ''}
-            ${r.isPlugin ? `
-              <button class="card-action-btn" title="${t('openPluginDetails', 'Manage Plugin')}: ${escapeHtml(r.pluginDisplayName || r.pluginName || r.pluginId)}" onclick="openPluginDetails('${escapeQuotes(r.pluginId || r.pluginName)}')">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-                  <polyline points="15 3 21 3 21 9"></polyline>
-                  <line x1="10" y1="14" x2="21" y2="3"></line>
-                </svg>
-              </button>
-            ` : `
-              <button class="card-action-btn" title="${t('openFolder', 'Open Folder')}" onclick="openItemFolder('rule', '${r.id}', true, ${r.isWorkspace ? 'true' : 'false'}, '${escapeQuotes(r.physicalPath)}')">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-                </svg>
-              </button>
-            `}
+            ${renderCardIconBtn('editor', t('openInEditor', 'Open in Editor'), `openFileInEditor('rule', '${escapeQuotes(r.physicalPath)}')`)}
+            ${repoInfo ? renderCardIconBtn('github', `GitHub: ${repoInfo.label}`, `event.stopPropagation(); openExternalUrl('${escapeQuotes(repoInfo.url)}', event)`) : ''}
+            ${r.isPlugin
+              ? renderCardIconBtn('external', `${t('openPluginDetails', 'Manage Plugin')}: ${r.pluginDisplayName || r.pluginName || r.pluginId}`, `openPluginDetails('${escapeQuotes(r.pluginId || r.pluginName)}')`)
+              : renderCardIconBtn('folder', t('openFolder', 'Open Folder'), `openItemFolder('rule', '${escapeQuotes(r.id)}', true, ${r.isWorkspace ? 'true' : 'false'}, '${escapeQuotes(r.physicalPath)}')`)}
           </div>
           <div class="card-actions-middle">
-            ${r.isProtected ? `
-              <span class="card-badge-status">${t('protected', 'Protected')}</span>
-            ` : (r.isPlugin ? `
-              <span class="card-badge-status">${t('tabPlugins', 'Plugin')}</span>
-            ` : (r.isWorkspace ? `
-              <span class="card-badge-status">Workspace</span>
-            ` : `
-              <span class="card-badge-status">${t('badgeGlobal', 'Global')}</span>
-            `))}
+            ${r.isProtected ? `<span class="card-badge-status">${t('protected', 'Protected')}</span>`
+              : (r.isPlugin ? `<span class="card-badge-status">${t('tabPlugins', 'Plugin')}</span>`
+                : (r.isWorkspace ? `<span class="card-badge-status">Workspace</span>`
+                  : `<span class="card-badge-status">${t('badgeGlobal', 'Global')}</span>`))}
           </div>
           <div class="card-actions-bottom">
             ${!r.isProtected ? `
-              ${r.isPlugin ? `
-                <button class="card-action-btn" title="${t('openFolder', 'Open Folder')}" onclick="openItemFolder('rule', '${r.id}', true, ${r.isWorkspace ? 'true' : 'false'}, '${escapeQuotes(r.physicalPath)}')">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-                  </svg>
-                </button>
-              ` : ''}
-              ${!(typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode()) ? `
-                <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveItem('${r.id}', 'rule', '${r.pluginId || ''}', true, ${r.isWorkspace ? 'true' : 'false'}, '${escapeQuotes(r.physicalPath)}')">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <polyline points="17 8 21 12 17 16"></polyline>
-                    <line x1="3" y1="12" x2="21" y2="12"></line>
-                  </svg>
-                </button>
-                ${!r.isPlugin ? `
-                  <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteItem('rule', '${r.id}', '${escapeQuotes(r.displayName || r.name)}', '${escapeQuotes(r.physicalPath)}')">
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
-                      <polyline points="3 6 5 6 21 6"></polyline>
-                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                    </svg>
-                  </button>
-                ` : ''}
+              ${r.isPlugin ? renderCardIconBtn('folder', t('openFolder', 'Open Folder'), `openItemFolder('rule', '${escapeQuotes(r.id)}', true, ${r.isWorkspace ? 'true' : 'false'}, '${escapeQuotes(r.physicalPath)}')`) : ''}
+              ${!isDshRO ? `
+                ${renderCardIconBtn('move', t('move', 'Move'), `moveItem('${escapeQuotes(r.id)}', 'rule', '${escapeQuotes(r.pluginId || '')}', true, ${r.isWorkspace ? 'true' : 'false'}, '${escapeQuotes(r.physicalPath)}')`)}
+                ${!r.isPlugin ? renderCardIconBtn('trash', t('deleteBtn', 'Delete'), `deleteItem('rule', '${escapeQuotes(r.id)}', '${escapeQuotes(r.displayName || r.name)}', '${escapeQuotes(r.physicalPath)}')`) : ''}
               ` : ''}
             ` : ''}
           </div>
@@ -896,15 +871,7 @@ function renderRuleCard(r, idx) {
       <div class="card-footer-tags">
         <div class="resource-tags">
           ${scopeBadge}
-          ${repoInfo ? `
-            <a class="plugin-hero-repo-chip" href="${escapeQuotes(repoInfo.url)}" target="_blank" onclick="event.stopPropagation(); openExternalUrl('${escapeQuotes(repoInfo.url)}', event);" style="text-decoration: none; font-size: 10px; padding: 1px 7px; display: inline-flex; align-items: center; gap: 4px;" title="${escapeQuotes(repoInfo.url)}">
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path>
-              </svg>
-              <span>${escapeHtml(repoInfo.label)}</span>
-              <span style="opacity: 0.8; font-size: 9px;">↗</span>
-            </a>
-          ` : ''}
+          ${renderRepoChipHtml(repoInfo)}
         </div>
       </div>
     </div>
@@ -920,12 +887,12 @@ function renderSkillFileMarksRowHtml(s) {
   return `
     <div class="skill-file-marks-row" onclick="event.stopPropagation();">
       <span class="skill-file-marks-label">${t('skillFileMarksLabel', 'метки в файле:')}</span>
-      <label class="skill-mark-toggle" title="${escapeQuotes(t('tooltipSkillMarkModel', 'disable-model-invocation: разрешает или скрывает автоматический вызов навыка моделью'))}">
+      <label class="skill-mark-toggle" title="${escapeHtml(t('tooltipSkillMarkModel', 'disable-model-invocation: разрешает или скрывает автоматический вызов навыка моделью'))}">
         <input type="checkbox" ${modelChecked ? 'checked' : ''} onchange="toggleSkillFileMark('${escapeQuotes(s.id || s.name || '')}', '${escapeQuotes(s.physicalPath)}', 'model', this.checked)">
         <span class="skill-mark-track"></span>
         <span class="skill-mark-text">${t('skillMarkModel', 'модель')}</span>
       </label>
-      <label class="skill-mark-toggle" title="${escapeQuotes(t('tooltipSkillMarkUser', 'user-invocable: разрешает или скрывает навык из меню ручного вызова /'))}">
+      <label class="skill-mark-toggle" title="${escapeHtml(t('tooltipSkillMarkUser', 'user-invocable: разрешает или скрывает навык из меню ручного вызова /'))}">
         <input type="checkbox" ${userChecked ? 'checked' : ''} onchange="toggleSkillFileMark('${escapeQuotes(s.id || s.name || '')}', '${escapeQuotes(s.physicalPath)}', 'user', this.checked)">
         <span class="skill-mark-track"></span>
         <span class="skill-mark-text">${t('skillMarkUser', 'ручной вызов')}</span>
@@ -935,45 +902,48 @@ function renderSkillFileMarksRowHtml(s) {
 }
 window.renderSkillFileMarksRowHtml = renderSkillFileMarksRowHtml;
 
-function renderSkillCard(s, idx) {
-  const scopeBadge = getScopeBadgeHtml(s);
-  const repoInfo = resolveItemRepoUrl(s);
+function renderSkillCard(s, idx, opts = null) {
+  const inDetail = Boolean(opts && opts.inPluginDetail);
+  const parentPlugin = opts && opts.parentPlugin;
+  const isReadOnlyDetail = Boolean(opts && opts.isReadOnlyPlugin);
+  const scopeBadge = inDetail
+    ? (parentPlugin && parentPlugin.isLocal
+        ? `<div class="res-tag active res-local" style="font-size: 10px; padding: 2px 5px;"><span class="res-indicator"></span><span>${t('badgeLocal', 'Local')} • ${escapeHtml(parentPlugin.workspaceName || '')}</span></div>`
+        : '')
+    : getScopeBadgeHtml(s);
+  const repoInfo = resolveItemRepoUrl(s) || (opts && opts.fallbackRepoInfo) || null;
   const isDshRO = typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode();
 
   let skillProjectOverrideHtml = '';
-  if (!isDshRO && workspaceFoldersList.length > 0 && !s.isLocal && !s.isBuiltin && !s.isPlugin && s.physicalPath) {
+  if (!inDetail && !isDshRO && workspaceFoldersList.length > 0 && !s.isLocal && !s.isBuiltin && !s.isPlugin && s.physicalPath) {
     const currentWs = getActiveWorkspaceRoot();
     const skillName = s.rawId || s.id || (s.name || '');
     const overrideState = s.projectOverride || (s.projectActive === true ? 'enabled' : (s.projectActive === false ? 'disabled' : 'none'));
-    const isAuto = overrideState === 'none';
-    const isForcedOn = overrideState === 'enabled';
-    const isForcedOff = overrideState === 'disabled';
-
-    skillProjectOverrideHtml = `
-      <div class="project-segmented-control" title="${t('tooltipProjectSegmented', 'Project override: Default, Force On, or Force Off')}">
-        <span class="project-seg-label">${t('projectPrefix', 'Проект:')}</span>
-        <div class="project-seg-group">
-          <button class="project-seg-btn ${isAuto ? 'active' : ''}" title="${t('tooltipSegAuto', 'Default: Inherits global status')}" onclick="event.stopPropagation(); toggleSkillProject('${escapeQuotes(currentWs)}', '${escapeQuotes(s.physicalPath)}', '${escapeQuotes(skillName)}', 'reset')">${t('optAuto', 'По умолч.')}</button>
-          <button class="project-seg-btn seg-on ${isForcedOn ? 'active' : ''}" title="${s.source === 'global' && !s.isGloballyEnabled ? t('tooltipSegOnGlobalDisabledWarn', 'Внимание: навык отключен глобально. Из-за ядра Antigravity в дефолтной папке проект не сможет его загрузить. Переместите в библиотеку [→]') : t('tooltipSegOn', 'Force enable for this project')}" onclick="event.stopPropagation(); toggleSkillProject('${escapeQuotes(currentWs)}', '${escapeQuotes(s.physicalPath)}', '${escapeQuotes(skillName)}', 'enable')">✓ ${t('optOn', 'Вкл')}</button>
-          <button class="project-seg-btn seg-off ${isForcedOff ? 'active' : ''}" title="${t('tooltipSegOff', 'Force disable for this project')}" onclick="event.stopPropagation(); toggleSkillProject('${escapeQuotes(currentWs)}', '${escapeQuotes(s.physicalPath)}', '${escapeQuotes(skillName)}', 'disable')">✕ ${t('optOff', 'Выкл')}</button>
-        </div>
-      </div>
-    `;
+    skillProjectOverrideHtml = renderProjectOverrideControlHtml({
+      activeWs: currentWs,
+      physicalPath: s.physicalPath,
+      itemId: skillName,
+      overrideState,
+      onWarnTitle: s.source === 'global' && !s.isGloballyEnabled
+        ? t('tooltipSegOnGlobalDisabledWarn', 'Внимание: навык отключен глобально. Из-за ядра Antigravity в дефолтной папке проект не сможет его загрузить. Переместите в библиотеку [→]')
+        : t('tooltipSegOn', 'Force enable for this project'),
+      fnName: 'toggleSkillProject',
+      stopProp: true
+    });
   }
+
+  const parentId = inDetail && parentPlugin ? parentPlugin.id : (s.pluginId || '');
+  const parentEnabled = inDetail && parentPlugin ? Boolean(parentPlugin.isEnabled) : Boolean(s.isEnabled);
+  const parentLocal = inDetail && parentPlugin ? Boolean(parentPlugin.isLocal) : Boolean(s.isLocal);
 
   return `
     <div class="glass-card plugin-card ${getCardStateClass(s)}">
       <div class="plugin-top">
         <div class="plugin-meta">
-          <div class="plugin-name" style="margin-bottom: 4px; display: inline-flex; align-items: center; gap: 6px;" title="/${s.name}">
-            <span class="card-index-num">#${idx}</span>
-            <span class="slash-cmd ${s.userInvocable === false ? 'slash-cmd-muted' : ''}" style="font-size: 11px; padding: 2px 6px; font-weight: 700;">/${s.name}</span>
-            <button class="copy-name-btn" onclick="copyText(this, '/${s.name}')" title="${t('copyName', 'Copy name')}">
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-              </svg>
-            </button>
+          <div class="plugin-name" style="margin-bottom: 4px; display: inline-flex; align-items: center; gap: 6px;" title="/${escapeHtml(s.name)}">
+            ${!inDetail && idx !== null && idx !== undefined ? `<span class="card-index-num">#${idx}</span>` : ''}
+            <span class="slash-cmd ${s.userInvocable === false ? 'slash-cmd-muted' : ''}" style="font-size: 11px; padding: 2px 6px; font-weight: 700;">/${escapeHtml(s.name)}</span>
+            ${renderCopyBtnHtml('/' + s.name, t('copyName', 'Copy name'))}
             ${s.displayName && s.displayName !== s.name ? `<span class="plugin-human-title" style="font-size: 11px; opacity: 0.85;">${escapeHtml(s.displayName)}</span>` : ''}
           </div>
           <div class="card-status-subrow">
@@ -985,83 +955,35 @@ function renderSkillCard(s, idx) {
         
         <div class="card-right-group">
           <div class="card-actions-top">
-            <button class="card-action-btn" title="${t('openInEditor', 'Open in Editor')}" onclick="openFileInEditor('skill', '${escapeQuotes(s.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-                <line x1="16" y1="13" x2="8" y2="13"></line>
-                <line x1="16" y1="17" x2="8" y2="17"></line>
-                <polyline points="10 9 9 9 8 9"></polyline>
-              </svg>
-            </button>
-            ${repoInfo ? `
-              <button class="card-action-btn" title="GitHub: ${escapeHtml(repoInfo.label)}" onclick="event.stopPropagation(); openExternalUrl('${escapeQuotes(repoInfo.url)}', event)">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path>
-                </svg>
-              </button>
-            ` : ''}
-            ${s.isPlugin ? `
-              <button class="card-action-btn" title="${t('openPluginDetails', 'Manage Plugin')}: ${escapeHtml(s.pluginDisplayName || s.pluginName || s.pluginId)}" onclick="openPluginDetails('${escapeQuotes(s.pluginId || s.pluginName)}')">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-                  <polyline points="15 3 21 3 21 9"></polyline>
-                  <line x1="10" y1="14" x2="21" y2="3"></line>
-                </svg>
-              </button>
-            ` : `
-              <button class="card-action-btn" title="${t('openFolder', 'Open Folder')}" onclick="openItemFolder('skill', '${s.id}', ${s.isEnabled}, ${s.isLocal ? 'true' : 'false'}, '${escapeQuotes(s.physicalPath)}')">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-                </svg>
-              </button>
-            `}
+            ${renderCardIconBtn('editor', t('openInEditor', 'Open in Editor'), `openFileInEditor('skill', '${escapeQuotes(s.physicalPath)}')`)}
+            ${repoInfo ? renderCardIconBtn('github', `GitHub: ${repoInfo.label}`, `event.stopPropagation(); openExternalUrl('${escapeQuotes(repoInfo.url)}', event)`) : ''}
+            ${!inDetail && s.isPlugin
+              ? renderCardIconBtn('external', `${t('openPluginDetails', 'Manage Plugin')}: ${s.pluginDisplayName || s.pluginName || s.pluginId}`, `openPluginDetails('${escapeQuotes(s.pluginId || s.pluginName)}')`)
+              : renderCardIconBtn('folder', t('openFolder', 'Open Folder'), `openItemFolder('skill', '${escapeQuotes(s.id)}', ${parentEnabled}, ${parentLocal ? 'true' : 'false'}, '${escapeQuotes(s.physicalPath)}')`)}
           </div>
           <div class="card-actions-middle">
-            ${s.isBuiltin ? `
-              <span class="card-badge-status">${t('badgeBuiltin', 'Built-in')}</span>
-            ` : (s.isPlugin ? `
-              <span class="card-badge-status">${t('tabPlugins', 'Plugin')}</span>
-            ` : (isDshRO ? `
-              <span class="card-badge-status" title="${escapeQuotes(t('dshReadOnlyBannerText', ''))}">🔒 DSH</span>
-            ` : (s.isLocal ? `
-              <span class="card-badge-status">Workspace</span>
-            ` : `
-              <div id="switch-container-${s.id}">
+            ${s.isBuiltin ? `<span class="card-badge-status">${t('badgeBuiltin', 'Built-in')}</span>`
+              : ((inDetail || s.isPlugin) ? `<span class="card-badge-status">${t('tabPlugins', 'Plugin')}</span>`
+                : (isDshRO ? `<span class="card-badge-status" title="${escapeHtml(t('dshReadOnlyBannerText', ''))}">🔒 DSH</span>`
+                  : (s.isLocal ? `<span class="card-badge-status">Workspace</span>`
+                    : `
+              <div id="switch-container-${escapeHtml(s.id)}">
                 <label class="switch" title="${s.source === 'global' && (s.isEnabledForProject || s.projectOverride === 'enabled') ? t('tooltipGlobalToggleProjectWarn', 'Внимание: навык подключен к проекту. Глобальное отключение заблокирует его и в проекте!') : ''}">
                   <input type="checkbox" ${s.isGloballyEnabled ? 'checked' : ''} onchange="toggleSkillGlobal('${escapeQuotes(s.id)}', this.checked, '${escapeQuotes(s.name || '')}', '${escapeQuotes(s.physicalPath || '')}')">
                   <span class="slider"></span>
                 </label>
               </div>
-              <div id="loader-${s.id}" style="display: none; padding-right: 6px;">
+              <div id="loader-${escapeHtml(s.id)}" style="display: none; padding-right: 6px;">
                 <div class="spinner-small"></div>
               </div>
             `)))}
           </div>
           <div class="card-actions-bottom">
             ${!s.isBuiltin ? `
-              ${s.isPlugin ? `
-                <button class="card-action-btn" title="${t('openFolder', 'Open Folder')}" onclick="openItemFolder('skill', '${s.id}', ${s.isEnabled}, ${s.isLocal ? 'true' : 'false'}, '${escapeQuotes(s.physicalPath)}')">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-                  </svg>
-                </button>
-              ` : ''}
-              ${!isDshRO ? `
-                <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveItem('${s.id}', 'skill', '${s.pluginId || ''}', ${s.isEnabled ? 'true' : 'false'}, ${s.isLocal ? 'true' : 'false'}, '${escapeQuotes(s.physicalPath)}')">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <polyline points="17 8 21 12 17 16"></polyline>
-                    <line x1="3" y1="12" x2="21" y2="12"></line>
-                  </svg>
-                </button>
-                ${!s.isPlugin ? `
-                  <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteItem('skill', '${s.id}', '${escapeQuotes(s.displayName)}', '${escapeQuotes(s.physicalPath)}')">
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
-                      <polyline points="3 6 5 6 21 6"></polyline>
-                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                    </svg>
-                  </button>
-                ` : ''}
+              ${!inDetail && s.isPlugin ? renderCardIconBtn('folder', t('openFolder', 'Open Folder'), `openItemFolder('skill', '${escapeQuotes(s.id)}', ${parentEnabled}, ${parentLocal ? 'true' : 'false'}, '${escapeQuotes(s.physicalPath)}')`) : ''}
+              ${!isDshRO && (!inDetail || !isReadOnlyDetail) ? `
+                ${renderCardIconBtn('move', t('move', 'Move'), `moveItem('${escapeQuotes(s.id)}', 'skill', '${escapeQuotes(parentId)}', ${parentEnabled ? 'true' : 'false'}, ${parentLocal ? 'true' : 'false'}, '${escapeQuotes(s.physicalPath)}')`)}
+                ${(inDetail || !s.isPlugin) ? renderCardIconBtn('trash', t('deleteBtn', 'Delete'), `deleteItem('skill', '${escapeQuotes(s.id)}', '${escapeQuotes(s.displayName)}', '${escapeQuotes(s.physicalPath)}')`) : ''}
               ` : ''}
             ` : ''}
           </div>
@@ -1069,23 +991,13 @@ function renderSkillCard(s, idx) {
       </div>
       
       <div class="card-footer-tags">
-        <div class="resource-tags">
-          ${scopeBadge}
-          ${repoInfo ? `
-            <a class="plugin-hero-repo-chip" href="${escapeQuotes(repoInfo.url)}" target="_blank" onclick="event.stopPropagation(); openExternalUrl('${escapeQuotes(repoInfo.url)}', event);" style="text-decoration: none; font-size: 10px; padding: 1px 7px; display: inline-flex; align-items: center; gap: 4px;" title="${escapeQuotes(repoInfo.url)}">
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path>
-              </svg>
-              <span>${escapeHtml(repoInfo.label)}</span>
-              <span style="opacity: 0.8; font-size: 9px;">↗</span>
-            </a>
-          ` : ''}
-        </div>
-        ${skillProjectOverrideHtml ? `
-          <div class="card-project-override-row">
-            ${skillProjectOverrideHtml}
+        ${(scopeBadge || repoInfo) ? `
+          <div class="resource-tags">
+            ${scopeBadge}
+            ${renderRepoChipHtml(repoInfo)}
           </div>
         ` : ''}
+        ${skillProjectOverrideHtml ? `<div class="card-project-override-row">${skillProjectOverrideHtml}</div>` : ''}
         ${renderSkillFileMarksRowHtml(s)}
       </div>
     </div>
@@ -1095,20 +1007,16 @@ window.renderSkillCard = renderSkillCard;
 
 function renderWorkflowCard(w, idx) {
   const scopeBadge = getScopeBadgeHtml(w);
+  const isDshRO = typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode();
 
   return `
     <div class="glass-card plugin-card ${getCardStateClass(w)}">
       <div class="plugin-top">
         <div class="plugin-meta">
-          <div class="plugin-name" style="margin-bottom: 4px; display: inline-flex; align-items: center; gap: 6px;" title="/${w.name}">
+          <div class="plugin-name" style="margin-bottom: 4px; display: inline-flex; align-items: center; gap: 6px;" title="/${escapeHtml(w.name)}">
             <span class="card-index-num">#${idx}</span>
-            <span class="slash-cmd" style="font-size: 11px; padding: 2px 6px; font-weight: 700;">/${w.name}</span>
-            <button class="copy-name-btn" onclick="copyText(this, '/${w.name}')" title="${t('copyName', 'Copy name')}">
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-              </svg>
-            </button>
+            <span class="slash-cmd" style="font-size: 11px; padding: 2px 6px; font-weight: 700;">/${escapeHtml(w.name)}</span>
+            ${renderCopyBtnHtml('/' + w.name, t('copyName', 'Copy name'))}
             <span class="plugin-human-title" style="font-size: 11px; opacity: 0.85;">${escapeHtml(w.displayName)}</span>
           </div>
           <div class="card-status-subrow">
@@ -1119,81 +1027,30 @@ function renderWorkflowCard(w, idx) {
         
         <div class="card-right-group">
           <div class="card-actions-top">
-            <button class="card-action-btn" title="${t('openInEditor', 'Open in Editor')}" onclick="openFileInEditor('workflow', '${escapeQuotes(w.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-                <line x1="16" y1="13" x2="8" y2="13"></line>
-                <line x1="16" y1="17" x2="8" y2="17"></line>
-                <polyline points="10 9 9 9 8 9"></polyline>
-              </svg>
-            </button>
-            ${w.isPlugin ? `
-              <button class="card-action-btn" title="${t('openPluginDetails', 'Manage Plugin')}: ${escapeHtml(w.pluginDisplayName || w.pluginName || w.pluginId)}" onclick="openPluginDetails('${escapeQuotes(w.pluginId || w.pluginName)}')">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-                  <polyline points="15 3 21 3 21 9"></polyline>
-                  <line x1="10" y1="14" x2="21" y2="3"></line>
-                </svg>
-              </button>
-            ` : `
-              <button class="card-action-btn" title="${t('openFolder', 'Open Folder')}" onclick="openItemFolder('workflow', '${w.id}', ${w.isEnabled}, ${w.isLocal ? 'true' : 'false'}, '${escapeQuotes(w.physicalPath)}')">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-                </svg>
-              </button>
-            `}
+            ${renderCardIconBtn('editor', t('openInEditor', 'Open in Editor'), `openFileInEditor('workflow', '${escapeQuotes(w.physicalPath)}')`)}
+            ${w.isPlugin
+              ? renderCardIconBtn('external', `${t('openPluginDetails', 'Manage Plugin')}: ${w.pluginDisplayName || w.pluginName || w.pluginId}`, `openPluginDetails('${escapeQuotes(w.pluginId || w.pluginName)}')`)
+              : renderCardIconBtn('folder', t('openFolder', 'Open Folder'), `openItemFolder('workflow', '${escapeQuotes(w.id)}', ${w.isEnabled}, ${w.isLocal ? 'true' : 'false'}, '${escapeQuotes(w.physicalPath)}')`)}
           </div>
           <div class="card-actions-middle">
-            ${w.isBuiltin ? `
-              <span class="card-badge-status">${t('protected', 'Protected')}</span>
-            ` : (w.isPlugin ? `
-              <span class="card-badge-status">${t('tabPlugins', 'Plugin')}</span>
-            ` : (w.isLocal ? `
-              <span class="card-badge-status">Workspace</span>
-            ` : `
-              <div id="switch-container-${w.id}">
-                <label class="switch">
-                  <input type="checkbox" ${w.isEnabled ? 'checked' : ''} onchange="toggleItem('workflow', '${w.id}', this.checked)">
-                  <span class="slider"></span>
-                </label>
-              </div>
-              <div id="loader-${w.id}" style="display: none; padding-right: 6px;">
-                <div class="spinner-small"></div>
-              </div>
-            `))}
+            ${w.isBuiltin ? `<span class="card-badge-status">${t('protected', 'Protected')}</span>`
+              : (w.isPlugin ? `<span class="card-badge-status">${t('tabPlugins', 'Plugin')}</span>`
+                : (w.isLocal ? `<span class="card-badge-status">Workspace</span>`
+                  : `<span class="card-badge-status">${t('badgeGlobal', 'Global')}</span>`))}
           </div>
           <div class="card-actions-bottom">
             ${!w.isBuiltin ? `
-              ${w.isPlugin ? `
-                <button class="card-action-btn" title="${t('openFolder', 'Open Folder')}" onclick="openItemFolder('workflow', '${w.id}', ${w.isEnabled}, ${w.isLocal ? 'true' : 'false'}, '${escapeQuotes(w.physicalPath)}')">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-                  </svg>
-                </button>
-              ` : ''}
-              <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveItem('${w.id}', 'workflow', '${w.pluginId || ''}', ${w.isEnabled ? 'true' : 'false'}, ${w.isLocal ? 'true' : 'false'}, '${escapeQuotes(w.physicalPath)}')">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <polyline points="17 8 21 12 17 16"></polyline>
-                  <line x1="3" y1="12" x2="21" y2="12"></line>
-                </svg>
-              </button>
-              ${!w.isPlugin ? `
-                <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteItem('workflow', '${w.id}', '${escapeQuotes(w.displayName)}', '${escapeQuotes(w.physicalPath)}')">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
-                    <polyline points="3 6 5 6 21 6"></polyline>
-                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                  </svg>
-                </button>
+              ${w.isPlugin ? renderCardIconBtn('folder', t('openFolder', 'Open Folder'), `openItemFolder('workflow', '${escapeQuotes(w.id)}', ${w.isEnabled}, ${w.isLocal ? 'true' : 'false'}, '${escapeQuotes(w.physicalPath)}')`) : ''}
+              ${!isDshRO ? `
+                ${renderCardIconBtn('move', t('move', 'Move'), `moveItem('${escapeQuotes(w.id)}', 'workflow', '${escapeQuotes(w.pluginId || '')}', ${w.isEnabled ? 'true' : 'false'}, ${w.isLocal ? 'true' : 'false'}, '${escapeQuotes(w.physicalPath)}')`)}
+                ${!w.isPlugin ? renderCardIconBtn('trash', t('deleteBtn', 'Delete'), `deleteItem('workflow', '${escapeQuotes(w.id)}', '${escapeQuotes(w.displayName)}', '${escapeQuotes(w.physicalPath)}')`) : ''}
               ` : ''}
             ` : ''}
           </div>
         </div>
       </div>
       <div class="card-footer-tags">
-        <div class="resource-tags">
-          ${scopeBadge}
-        </div>
+        <div class="resource-tags">${scopeBadge}</div>
       </div>
     </div>
   `;
@@ -1204,6 +1061,7 @@ function renderMcpCard(m, idx) {
   const scopeBadge = getScopeBadgeHtml(m);
   const cmdArgs = (m.args || []).join(' ');
   const fullCmd = (m.command || '') + (cmdArgs ? ' ' + cmdArgs : '');
+  const isDshRO = typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode();
   let dshPoolBadgeHtml = '';
   let dshRestartBtnHtml = '';
   if (activeRuntimeTarget === 'dsh') {
@@ -1223,11 +1081,7 @@ function renderMcpCard(m, idx) {
         poolPill = `<span class="res-tag" style="font-size: 10px; padding: 1px 6px;">⏳ ${escapeHtml(t('dshPoolDeferred', 'Отложен (старт на 1-м шаге)'))}</span>`;
       }
       if (m.dshPoolStatus) {
-        dshRestartBtnHtml = `
-          <button class="card-action-btn" title="${escapeHtml(t('dshRestartMcpTip', 'Перезапустить общий процесс MCP-сервера для всех чатов DSH'))}" onclick="restartDshMcpServer('${escapeQuotes(m.dshPoolKey || m.name)}')">
-            ↻
-          </button>
-        `;
+        dshRestartBtnHtml = renderCardIconBtn('↻', t('dshRestartMcpTip', 'Перезапустить общий процесс MCP-сервера для всех чатов DSH'), `restartDshMcpServer('${escapeQuotes(m.dshPoolKey || m.name)}')`);
       }
     }
     if (modeTag || poolPill) {
@@ -1242,12 +1096,7 @@ function renderMcpCard(m, idx) {
           <div class="plugin-name" style="margin-bottom: 4px; display: inline-flex; align-items: center; gap: 6px;">
             <span class="card-index-num">#${idx}</span>
             <span class="slash-cmd" style="font-size: 11px; padding: 2px 6px; font-weight: 700;">${escapeHtml(m.name)}</span>
-            <button class="copy-name-btn" onclick="copyText(this, '${escapeQuotes(m.name)}')" title="${t('copyName', 'Copy name')}">
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-              </svg>
-            </button>
+            ${renderCopyBtnHtml(m.name, t('copyName', 'Copy name'))}
           </div>
           <div class="card-status-subrow">
             ${getStatusPillHtml(m, 'mcp')}
@@ -1261,61 +1110,25 @@ function renderMcpCard(m, idx) {
         <div class="card-right-group">
           <div class="card-actions-top">
             ${dshRestartBtnHtml}
-            <button class="card-action-btn" title="${t('openInEditor', 'Open in Editor')}" onclick="openFileInEditor('mcp', '${escapeQuotes(m.physicalPath)}', '${escapeQuotes(m.name)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-                <line x1="16" y1="13" x2="8" y2="13"></line>
-                <line x1="16" y1="17" x2="8" y2="17"></line>
-                <polyline points="10 9 9 9 8 9"></polyline>
-              </svg>
-            </button>
-            ${m.isPlugin ? `
-              <button class="card-action-btn" title="${t('openPluginDetails', 'Manage Plugin')}: ${escapeHtml(m.sourceLabel || m.pluginId)}" onclick="openPluginDetails('${escapeQuotes(m.pluginId)}')">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-                  <polyline points="15 3 21 3 21 9"></polyline>
-                  <line x1="10" y1="14" x2="21" y2="3"></line>
-                </svg>
-              </button>
-            ` : ''}
+            ${renderCardIconBtn('editor', t('openInEditor', 'Open in Editor'), `openFileInEditor('mcp', '${escapeQuotes(m.physicalPath)}', '${escapeQuotes(m.name)}')`)}
+            ${m.isPlugin ? renderCardIconBtn('external', `${t('openPluginDetails', 'Manage Plugin')}: ${m.sourceLabel || m.pluginId}`, `openPluginDetails('${escapeQuotes(m.pluginId)}')`) : ''}
           </div>
           <div class="card-actions-middle">
-            ${m.isBuiltin ? `
-              <span class="card-badge-status">${t('protected', 'Protected')}</span>
-            ` : (m.isPlugin ? `
-              <span class="card-badge-status">${t('tabPlugins', 'Plugin')}</span>
-            ` : ((typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode()) ? `
-              <span class="card-badge-status">🔒 DSH</span>
-            ` : `
-              <label class="switch">
-                <input type="checkbox" ${m.enabled !== false ? 'checked' : ''} onchange="toggleMcpServer('${escapeQuotes(m.physicalPath)}', '${escapeQuotes(m.name)}', this.checked)">
-                <span class="slider"></span>
-              </label>
-            `))}
+            ${m.isBuiltin ? `<span class="card-badge-status">${t('protected', 'Protected')}</span>`
+              : (m.isPlugin ? `<span class="card-badge-status">${t('tabPlugins', 'Plugin')}</span>`
+                : (isDshRO ? `<span class="card-badge-status">🔒 DSH</span>`
+                  : `<label class="switch"><input type="checkbox" ${m.enabled !== false ? 'checked' : ''} onchange="toggleMcpServer('${escapeQuotes(m.physicalPath)}', '${escapeQuotes(m.name)}', this.checked)"><span class="slider"></span></label>`))}
           </div>
           <div class="card-actions-bottom">
-            ${!m.isProtected && !m.isPlugin && !(typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode()) ? `
-              <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveMcpServer('${escapeQuotes(m.name)}', '${escapeQuotes(m.physicalPath)}')">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <polyline points="17 8 21 12 17 16"></polyline>
-                  <line x1="3" y1="12" x2="21" y2="12"></line>
-                </svg>
-              </button>
-              <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteMcpServer('${escapeQuotes(m.name)}', '${escapeQuotes(m.physicalPath)}')">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
-                  <polyline points="3 6 5 6 21 6"></polyline>
-                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                </svg>
-              </button>
+            ${!m.isProtected && !m.isPlugin && !isDshRO ? `
+              ${renderCardIconBtn('move', t('move', 'Move'), `moveMcpServer('${escapeQuotes(m.name)}', '${escapeQuotes(m.physicalPath)}')`)}
+              ${renderCardIconBtn('trash', t('deleteBtn', 'Delete'), `deleteMcpServer('${escapeQuotes(m.name)}', '${escapeQuotes(m.physicalPath)}')`)}
             ` : ''}
           </div>
         </div>
       </div>
       <div class="card-footer-tags">
-        <div class="resource-tags">
-          ${scopeBadge}
-        </div>
+        <div class="resource-tags">${scopeBadge}</div>
       </div>
     </div>
   `;
@@ -1345,59 +1158,24 @@ function renderHookCard(h, idx) {
         
         <div class="card-right-group">
           <div class="card-actions-top">
-            <button class="card-action-btn" title="${t('openInEditor', 'Open in Editor')}" onclick="openFileInEditor('hook', '${escapeQuotes(h.physicalPath)}', '${escapeQuotes(h.name)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-                <line x1="16" y1="13" x2="8" y2="13"></line>
-                <line x1="16" y1="17" x2="8" y2="17"></line>
-                <polyline points="10 9 9 9 8 9"></polyline>
-              </svg>
-            </button>
-            ${h.isPlugin ? `
-              <button class="card-action-btn" title="${t('openPluginDetails', 'Manage Plugin')}: ${escapeHtml(h.sourceLabel || h.pluginId)}" onclick="openPluginDetails('${escapeQuotes(h.pluginId)}')">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-                  <polyline points="15 3 21 3 21 9"></polyline>
-                  <line x1="10" y1="14" x2="21" y2="3"></line>
-                </svg>
-              </button>
-            ` : ''}
+            ${renderCardIconBtn('editor', t('openInEditor', 'Open in Editor'), `openFileInEditor('hook', '${escapeQuotes(h.physicalPath)}', '${escapeQuotes(h.name)}')`)}
+            ${h.isPlugin ? renderCardIconBtn('external', `${t('openPluginDetails', 'Manage Plugin')}: ${h.sourceLabel || h.pluginId}`, `openPluginDetails('${escapeQuotes(h.pluginId)}')`) : ''}
           </div>
           <div class="card-actions-middle">
-            ${h.isProtected ? `
-              <span class="card-badge-status">${t('protected', 'Protected')}</span>
-            ` : (h.isPlugin ? `
-              <span class="card-badge-status">${t('tabPlugins', 'Plugin')}</span>
-            ` : `
-              <label class="switch">
-                <input type="checkbox" ${h.enabled !== false ? 'checked' : ''} onchange="toggleHook('${escapeQuotes(h.physicalPath)}', '${escapeQuotes(h.name)}', this.checked)">
-                <span class="slider"></span>
-              </label>
-            `)}
+            ${h.isProtected ? `<span class="card-badge-status">${t('protected', 'Protected')}</span>`
+              : (h.isPlugin ? `<span class="card-badge-status">${t('tabPlugins', 'Plugin')}</span>`
+                : `<label class="switch"><input type="checkbox" ${h.enabled !== false ? 'checked' : ''} onchange="toggleHook('${escapeQuotes(h.physicalPath)}', '${escapeQuotes(h.name)}', this.checked)"><span class="slider"></span></label>`)}
           </div>
           <div class="card-actions-bottom">
             ${!h.isProtected && !h.isPlugin ? `
-              <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveHook('${escapeQuotes(h.name)}', '${escapeQuotes(h.physicalPath)}')">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <polyline points="17 8 21 12 17 16"></polyline>
-                  <line x1="3" y1="12" x2="21" y2="12"></line>
-                </svg>
-              </button>
-              <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteHook('${escapeQuotes(h.name)}', '${escapeQuotes(h.physicalPath)}')">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
-                  <polyline points="3 6 5 6 21 6"></polyline>
-                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                </svg>
-              </button>
+              ${renderCardIconBtn('move', t('move', 'Move'), `moveHook('${escapeQuotes(h.name)}', '${escapeQuotes(h.physicalPath)}')`)}
+              ${renderCardIconBtn('trash', t('deleteBtn', 'Delete'), `deleteHook('${escapeQuotes(h.name)}', '${escapeQuotes(h.physicalPath)}')`)}
             ` : ''}
           </div>
         </div>
       </div>
       <div class="card-footer-tags">
-        <div class="resource-tags">
-          ${scopeBadge}
-        </div>
+        <div class="resource-tags">${scopeBadge}</div>
       </div>
     </div>
   `;
@@ -1427,7 +1205,7 @@ function renderDshDesktopSetupCardHtml() {
       <div class="dsh-setup-icon" aria-hidden="true">🐋</div>
       <h3 class="dsh-setup-title">${escapeHtml(t('dshPluginMissingTitle', 'Плагин @maximxr/dsh-project-sets не установлен в DSH'))}</h3>
       <p class="dsh-setup-desc">${escapeHtml(desc)}</p>
-      <div class="dsh-setup-path-pill" title="${escapeQuotes(profileDir)}">${escapeHtml(profileDir)}</div>
+      <div class="dsh-setup-path-pill" title="${escapeHtml(profileDir)}">${escapeHtml(profileDir)}</div>
       <div class="dsh-setup-actions">
         <button type="button" class="btn-dsh-install-primary" id="btn-dsh-install-plugin" onclick="installDshPluginFromDesktop(this)">
           <span class="dsh-install-btn-label">${escapeHtml(t('dshInstallPluginBtn', '⚡ Установить плагин в профиль DSH'))}</span>
@@ -1452,8 +1230,6 @@ function renderCurrentTab() {
   const dshReady = !isDshRO || Boolean(dshStateInfo && dshStateInfo.dshInstalled && dshStateInfo.pluginInstalled);
 
   const mainViewTop = document.getElementById('main-view-top');
-  const mainNav = document.getElementById('main-nav-controls');
-  const detailNav = document.getElementById('detail-nav-controls');
   const mainView = document.getElementById('main-view');
   const detailView = document.getElementById('detail-view');
   const noteStrip = document.getElementById('env-context-note-strip');
@@ -1463,7 +1239,6 @@ function renderCurrentTab() {
 
   if (isDshRO && !dshReady) {
     if (mainViewTop) mainViewTop.style.display = 'none';
-    if (detailNav) detailNav.style.display = 'none';
     if (mainView) mainView.style.display = 'block';
     if (detailView) detailView.style.display = 'none';
     const btnCreateHidden = document.getElementById('btn-open-create-modal');
@@ -1482,8 +1257,6 @@ function renderCurrentTab() {
   if (configBody) configBody.classList.toggle('collapsed', !!isConfigReposCollapsed);
   if (configChevron) configChevron.classList.toggle('collapsed', !!isConfigReposCollapsed);
 
-  if (mainNav) mainNav.style.display = 'block';
-  if (detailNav) detailNav.style.display = 'none';
   if (mainView) mainView.style.display = 'block';
   if (detailView) detailView.style.display = 'none';
 

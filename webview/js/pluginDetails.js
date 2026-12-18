@@ -140,14 +140,10 @@ function renderPluginDetailsView() {
   }
 
   const mainViewTop = document.getElementById('main-view-top');
-  const mainNav = document.getElementById('main-nav-controls');
-  const detailNav = document.getElementById('detail-nav-controls');
   const mainView = document.getElementById('main-view');
   const detailView = document.getElementById('detail-view');
 
   if (mainViewTop) mainViewTop.style.display = 'none';
-  if (mainNav) mainNav.style.display = 'none';
-  if (detailNav) detailNav.style.display = 'block';
   if (mainView) mainView.style.display = 'none';
   if (detailView) detailView.style.display = 'block';
 
@@ -194,12 +190,6 @@ function renderPluginDetailsView() {
     searchInput.placeholder = t('searchPluginResources', 'Search plugin skills, rules, MCP...');
   }
 
-  // Title in header
-  const titleNameEl = document.getElementById('detail-plugin-title-name');
-  if (titleNameEl) {
-    titleNameEl.textContent = pluginDisplayName;
-  }
-
   // Hero Display Name & ID
   const heroNameEl = document.getElementById('hero-display-name');
   if (heroNameEl) heroNameEl.textContent = pluginDisplayName;
@@ -219,10 +209,6 @@ function renderPluginDetailsView() {
   const heroIdBadge = document.getElementById('hero-id-badge');
   const heroIdEl = document.getElementById('hero-id-text');
   const heroCopyIdBtn = document.getElementById('hero-copy-id-btn');
-  const heroIdElEdit = document.getElementById('hero-id-text-edit');
-  if (heroIdElEdit) {
-    heroIdElEdit.textContent = 'id: ' + rawId;
-  }
 
   // Only display the separate ID badge if displayName is distinct from the raw ID and not editing
   if (heroIdBadge) {
@@ -283,26 +269,9 @@ function renderPluginDetailsView() {
   const heroRepoEditBox = document.getElementById('hero-edit-box-repository');
   if (heroRepoEditBox) heroRepoEditBox.style.display = isEditingRepo ? 'inline-flex' : 'none';
 
-  const rawRepo = plugin.repository || '';
-  let cleanRepoLabel = '';
-  let repoHref = '';
-
-  if (rawRepo) {
-    if (typeof rawRepo === 'string') {
-      repoHref = rawRepo.trim();
-    } else if (typeof rawRepo === 'object' && rawRepo.url) {
-      repoHref = String(rawRepo.url || '').trim();
-    }
-  }
-
-  if (repoHref) {
-    const ghMatch = repoHref.match(/(?:github\.com[/:]|git@github\.com:)([^/]+)\/([^/.]+)(?:\.git)?/i);
-    if (ghMatch) {
-      cleanRepoLabel = `${ghMatch[1]}/${ghMatch[2]}`;
-    } else {
-      cleanRepoLabel = repoHref.replace(/^https?:\/\//, '').replace(/\/$/, '');
-    }
-  }
+  const resolvedHeroRepo = typeof resolveItemRepoUrl === 'function' ? resolveItemRepoUrl(plugin) : null;
+  const cleanRepoLabel = resolvedHeroRepo ? resolvedHeroRepo.label : '';
+  const repoHref = resolvedHeroRepo ? resolvedHeroRepo.url : '';
 
   if (isEditingRepo) {
     if (heroRepoContainer) heroRepoContainer.style.display = 'none';
@@ -399,19 +368,17 @@ function renderPluginDetailsView() {
     if (!isReadOnlyPlugin && activeWs && !plugin.isLocal && plugin.physicalPath) {
       heroProjContainer.style.display = 'block';
       const overrideState = plugin.projectOverride || (plugin.projectActive === true ? 'enabled' : (plugin.projectActive === false ? 'disabled' : 'none'));
-      const isAuto = overrideState === 'none';
-      const isForcedOn = overrideState === 'enabled';
-      const isForcedOff = overrideState === 'disabled';
-      heroProjContainer.innerHTML = `
-        <div class="project-segmented-control" title="${t('tooltipProjectSegmented', 'Project override')}">
-          <span class="project-seg-label">${t('projectPrefix', 'Проект:')}</span>
-          <div class="project-seg-group">
-            <button class="project-seg-btn ${isAuto ? 'active' : ''}" title="${t('tooltipSegAuto', 'Default: Inherits global status')}" onclick="togglePluginProject('${escapeQuotes(activeWs)}', '${escapeQuotes(plugin.physicalPath)}', '${escapeQuotes(plugin.id)}', 'reset')">${t('optAuto', 'По умолч.')}</button>
-            <button class="project-seg-btn seg-on ${isForcedOn ? 'active' : ''}" title="${plugin.source === 'global' && !plugin.isGloballyEnabled ? t('tooltipPluginSegOnGlobalDisabledWarn', 'Внимание: плагин отключен глобально. Из-за ядра Antigravity в дефолтной папке проект не сможет его загрузить. Переместите в библиотеку [→]') : t('tooltipSegOn', 'Force enable for this project')}" onclick="togglePluginProject('${escapeQuotes(activeWs)}', '${escapeQuotes(plugin.physicalPath)}', '${escapeQuotes(plugin.id)}', 'enable')">✓ ${t('optOn', 'Вкл')}</button>
-            <button class="project-seg-btn seg-off ${isForcedOff ? 'active' : ''}" title="${t('tooltipSegOff', 'Force disable for this project')}" onclick="togglePluginProject('${escapeQuotes(activeWs)}', '${escapeQuotes(plugin.physicalPath)}', '${escapeQuotes(plugin.id)}', 'disable')">✕ ${t('optOff', 'Выкл')}</button>
-          </div>
-        </div>
-      `;
+      heroProjContainer.innerHTML = renderProjectOverrideControlHtml({
+        activeWs,
+        physicalPath: plugin.physicalPath,
+        itemId: plugin.id,
+        overrideState,
+        onWarnTitle: plugin.source === 'global' && !plugin.isGloballyEnabled
+          ? t('tooltipPluginSegOnGlobalDisabledWarn', 'Внимание: плагин отключен глобально. Из-за ядра Antigravity в дефолтной папке проект не сможет его загрузить. Переместите в библиотеку [→]')
+          : t('tooltipSegOn', 'Force enable for this project'),
+        fnName: 'togglePluginProject',
+        stopProp: false
+      });
     } else {
       heroProjContainer.style.display = 'none';
       heroProjContainer.innerHTML = '';
@@ -434,7 +401,7 @@ function renderPluginDetailsView() {
             </div>
           </div>
           <div style="display: flex; align-items: center; gap: 8px;">
-            ${uInfo.repoUrl ? `<a href="${escapeQuotes(uInfo.repoUrl)}" target="_blank" class="btn btn-secondary" style="padding: 3px 8px; font-size: 11px; height: 24px; text-decoration: none; display: inline-flex; align-items: center;">${t('viewChangelog', 'Changelog')} ↗</a>` : ''}
+            ${uInfo.repoUrl && /^https?:\/\//i.test(uInfo.repoUrl) ? `<a href="${escapeHtml(uInfo.repoUrl)}" target="_blank" onclick="openExternalUrl('${escapeQuotes(uInfo.repoUrl)}', event)" class="btn btn-secondary" style="padding: 3px 8px; font-size: 11px; height: 24px; text-decoration: none; display: inline-flex; align-items: center;">${t('viewChangelog', 'Changelog')} ↗</a>` : ''}
             <button class="btn" style="padding: 3px 10px; font-size: 11px; height: 24px; background: #2563eb; color: white; display: inline-flex; align-items: center; gap: 4px;" onclick="openPluginUpdateModal('${escapeQuotes(plugin.id)}', event)">
               <span>⚡ ${t('updateNow', 'Update')}</span>
             </button>
@@ -518,124 +485,31 @@ function renderPluginDetailsView() {
   const skillsContainer = document.getElementById('detail-skills-list');
   const pluginRepoInfo = typeof resolveItemRepoUrl === 'function' ? resolveItemRepoUrl(plugin) : null;
   if (hasSkills) {
-    skillsContainer.innerHTML = skillsList.map(s => {
-      const sRepoInfo = (typeof resolveItemRepoUrl === 'function' ? resolveItemRepoUrl(s) : null) || pluginRepoInfo;
-      return `
-        <div class="glass-card plugin-card ${getCardStateClass(s)}">
-          <div class="plugin-top">
-            <div class="plugin-meta">
-              <div class="plugin-name" style="margin-bottom: 4px; display: inline-flex; align-items: center; gap: 6px;" title="/${s.name}">
-                <span class="slash-cmd ${s.userInvocable === false ? 'slash-cmd-muted' : ''}" style="font-size: 11px; padding: 2px 6px; font-weight: 700;">/${s.name}</span>
-                <button class="copy-name-btn" onclick="copyText(this, '/${s.name}')" title="${t('copyName', 'Copy name')}">
-                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                  </svg>
-                </button>
-                ${s.displayName && s.displayName !== s.name ? `<span class="plugin-human-title" style="font-size: 11px; opacity: 0.85;">${escapeHtml(s.displayName)}</span>` : ''}
-              </div>
-              <div class="card-status-subrow">
-                ${getStatusPillHtml(s, 'skill')}
-                ${typeof getEngineAuxPillsHtml === 'function' ? getEngineAuxPillsHtml(s, 'skill') : ''}
-              </div>
-              <div class="plugin-desc" title="${escapeHtml(s.description)}">${escapeHtml(s.description)}</div>
-            </div>
-            
-            <div class="card-right-group">
-              <div class="card-actions-top">
-                ${sRepoInfo ? `
-                  <button class="card-action-btn" title="GitHub: ${escapeHtml(sRepoInfo.label)}" onclick="event.stopPropagation(); openExternalUrl('${escapeQuotes(sRepoInfo.url)}', event)">
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                      <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path>
-                    </svg>
-                  </button>
-                ` : ''}
-                <button class="card-action-btn" title="${t('openInEditor', 'Open in Editor')}" onclick="openFileInEditor('skill', '${escapeQuotes(s.physicalPath)}')">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                    <polyline points="14 2 14 8 20 8"></polyline>
-                    <line x1="16" y1="13" x2="8" y2="13"></line>
-                    <line x1="16" y1="17" x2="8" y2="17"></line>
-                    <polyline points="10 9 9 9 8 9"></polyline>
-                  </svg>
-                </button>
-                <button class="card-action-btn" title="${t('openFolder', 'Open Folder')}" onclick="openItemFolder('skill', '${s.id}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(s.physicalPath)}')">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-                  </svg>
-                </button>
-              </div>
-              <div class="card-actions-middle">
-                <span class="card-badge-status">${t('tabPlugins', 'Plugin')}</span>
-              </div>
-              <div class="card-actions-bottom">
-                ${!isReadOnlyPlugin ? `
-                  <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveItem('${s.id}', 'skill', '${plugin.id}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(s.physicalPath)}')">
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                      <polyline points="17 8 21 12 17 16"></polyline>
-                      <line x1="3" y1="12" x2="21" y2="12"></line>
-                    </svg>
-                  </button>
-                  <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteItem('skill', '${s.id}', '${escapeQuotes(s.displayName)}', '${escapeQuotes(s.physicalPath)}')">
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
-                      <polyline points="3 6 5 6 21 6"></polyline>
-                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                    </svg>
-                  </button>
-                ` : ''}
-              </div>
-            </div>
-          </div>
-          <div class="card-footer-tags">
-            ${(plugin.isLocal || sRepoInfo) ? `
-              <div class="resource-tags">
-                ${plugin.isLocal ? `
-                  <div class="res-tag active res-local" style="font-size: 10px; padding: 2px 5px;">
-                    <span class="res-indicator"></span>
-                    <span>${t('local', 'Local')} • ${escapeHtml(plugin.workspaceName)}</span>
-                  </div>
-                ` : ''}
-                ${sRepoInfo ? `
-                  <div class="res-tag active res-github clickable" style="font-size: 10px; padding: 2px 6px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; background: rgba(56, 189, 248, 0.12); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.25);" onclick="event.stopPropagation(); openExternalUrl('${escapeQuotes(sRepoInfo.url)}', event)" title="GitHub: ${escapeQuotes(sRepoInfo.url)}">
-                    <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-                      <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path>
-                    </svg>
-                    <span>${escapeHtml(sRepoInfo.label)}</span>
-                    <span style="font-size: 9px; opacity: 0.85;">↗</span>
-                  </div>
-                ` : ''}
-              </div>
-            ` : ''}
-            ${typeof renderSkillFileMarksRowHtml === 'function' ? renderSkillFileMarksRowHtml(s) : ''}
-          </div>
-        </div>
-      `;
-    }).join('');
-
+    skillsContainer.innerHTML = skillsList.map((s) => renderSkillCard(s, null, {
+      inPluginDetail: true,
+      parentPlugin: plugin,
+      isReadOnlyPlugin,
+      fallbackRepoInfo: pluginRepoInfo
+    })).join('');
     skillsContainer.classList.toggle('force-single-column', isDetailSingleColumn);
     skillsContainer.classList.toggle('detailed-mode', isDetailDetailedView);
-    
-    // Sync layout button text
-    const layoutBtnText = document.getElementById('detail-layout-mode-text');
-    const layoutBtnIcon = document.getElementById('detail-btn-toggle-layout')?.querySelector('svg');
-    if (layoutBtnText && layoutBtnIcon) {
-      if (isDetailSingleColumn) {
-        layoutBtnText.textContent = t('twoColumns', '2 Columns');
-        layoutBtnIcon.innerHTML = '<line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line>';
-      } else {
-        layoutBtnText.textContent = t('oneColumn', '1 Column');
-        layoutBtnIcon.innerHTML = '<rect x="3" y="3" width="7" height="18" rx="1"></rect><rect x="14" y="3" width="7" height="18" rx="1"></rect>';
-      }
-    }
-
-    // Sync view mode button text
-    const viewBtnText = document.getElementById('detail-view-mode-text');
-    if (viewBtnText) {
-      viewBtnText.textContent = isDetailDetailedView ? t('compact', 'Compact') : t('detailed', 'Detailed');
-    }
   } else {
     skillsContainer.innerHTML = `<div class="no-data">${t('noSkills', 'No skills found.')}</div>`;
   }
+
+  const renderStatusDot = (isAct) => `<span style="width: 7px; height: 7px; border-radius: 50%; background: ${isAct ? '#34d399' : '#ef4444'}; box-shadow: 0 0 6px ${isAct ? 'rgba(52,211,153,0.6)' : 'rgba(239,68,68,0.6)'}; display: inline-block; flex-shrink: 0;"></span>`;
+  const renderDetailRow = ({ titleAttr, titleHtml, descText = '', monoDesc = false, actionsHtml = '' }) => `
+    <div class="resource-item">
+      <div class="resource-info">
+        <div class="resource-name" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;" title="${escapeHtml(titleAttr || '')}">${titleHtml}</div>
+        ${descText ? `<div class="resource-desc"${monoDesc ? ' style="font-family: monospace;"' : ''} title="${escapeHtml(descText)}">${escapeHtml(descText)}</div>` : ''}
+      </div>
+      <div class="resource-actions">${actionsHtml}</div>
+    </div>
+  `;
+  const repoBtnHtml = pluginRepoInfo
+    ? renderCardIconBtn('github', `GitHub: ${pluginRepoInfo.label}`, `event.stopPropagation(); openExternalUrl('${escapeQuotes(pluginRepoInfo.url)}', event)`)
+    : '';
 
   // Render Rules
   let rulesList = [];
@@ -664,62 +538,19 @@ function renderPluginDetailsView() {
   if (hasRules) {
     rulesContainer.innerHTML = rulesList.map(r => {
       const rFileName = r.physicalPath ? r.physicalPath.split(/[\/\\]/).pop() : (r.name || r.displayName);
-      const rTag = '@' + rFileName;
-      return `
-      <div class="resource-item">
-        <div class="resource-info">
-          <div class="resource-name" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;" title="${escapeHtml(r.displayName)}">
-            <span>${escapeHtml(r.displayName)}</span>
-            <button class="copy-name-btn" onclick="copyText(this, '${escapeQuotes(rTag)}')" title="${t('copyRuleTag', 'Copy context tag (@rule)')}">
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-              </svg>
-            </button>
-            ${getStatusPillHtml(r, 'rule')}
-            ${typeof getEngineAuxPillsHtml === 'function' ? getEngineAuxPillsHtml(r, 'rule') : ''}
-          </div>
-          ${r.description ? `<div class="resource-desc" title="${escapeHtml(r.description)}">${escapeHtml(r.description)}</div>` : ''}
-        </div>
-        <div class="resource-actions">
-          ${pluginRepoInfo ? `
-            <button class="card-action-btn" title="GitHub: ${escapeHtml(pluginRepoInfo.label)}" onclick="event.stopPropagation(); openExternalUrl('${escapeQuotes(pluginRepoInfo.url)}', event)">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path>
-              </svg>
-            </button>
-          ` : ''}
-          <button class="card-action-btn" title="${t('openInEditor', 'Open in Editor')}" onclick="openFileInEditor('rule', '${escapeQuotes(r.physicalPath)}')">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-              <polyline points="14 2 14 8 20 8"></polyline>
-              <line x1="16" y1="13" x2="8" y2="13"></line>
-              <line x1="16" y1="17" x2="8" y2="17"></line>
-              <polyline points="10 9 9 9 8 9"></polyline>
-            </svg>
-          </button>
-          <button class="card-action-btn" title="${t('openFolder', 'Open Folder')}" onclick="openItemFolder('rule', '${r.id}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(r.physicalPath)}')">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-            </svg>
-          </button>
-          ${!isReadOnlyPlugin ? `
-            <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveItem('${r.id}', 'rule', '${plugin.id}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(r.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <polyline points="17 8 21 12 17 16"></polyline>
-                <line x1="3" y1="12" x2="21" y2="12"></line>
-              </svg>
-            </button>
-            <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteItem('rule', '${r.id}', '${escapeQuotes(r.displayName || r.id)}', '${escapeQuotes(r.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
-                <polyline points="3 6 5 6 21 6"></polyline>
-                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-              </svg>
-            </button>
-          ` : ''}
-        </div>
-      </div>
-    `}).join('');
+      return renderDetailRow({
+        titleAttr: r.displayName,
+        titleHtml: `<span>${escapeHtml(r.displayName)}</span>${renderCopyBtnHtml('@' + rFileName, t('copyRuleTag', 'Copy context tag (@rule)'))}${getStatusPillHtml(r, 'rule')}${typeof getEngineAuxPillsHtml === 'function' ? getEngineAuxPillsHtml(r, 'rule') : ''}`,
+        descText: r.description || '',
+        actionsHtml: [
+          repoBtnHtml,
+          renderCardIconBtn('editor', t('openInEditor', 'Open in Editor'), `openFileInEditor('rule', '${escapeQuotes(r.physicalPath)}')`),
+          renderCardIconBtn('folder', t('openFolder', 'Open Folder'), `openItemFolder('rule', '${escapeQuotes(r.id)}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(r.physicalPath)}')`),
+          !isReadOnlyPlugin ? renderCardIconBtn('move', t('move', 'Move'), `moveItem('${escapeQuotes(r.id)}', 'rule', '${escapeQuotes(plugin.id)}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(r.physicalPath)}')`) : '',
+          !isReadOnlyPlugin ? renderCardIconBtn('trash', t('deleteBtn', 'Delete'), `deleteItem('rule', '${escapeQuotes(r.id)}', '${escapeQuotes(r.displayName || r.id)}', '${escapeQuotes(r.physicalPath)}')`) : ''
+        ].join('')
+      });
+    }).join('');
   }
 
   // Render Workflows
@@ -740,55 +571,18 @@ function renderPluginDetailsView() {
     workflowsSection.style.display = hasWorkflows ? 'block' : 'none';
     const workflowsContainer = document.getElementById('detail-workflows-list');
     if (workflowsContainer && hasWorkflows) {
-      workflowsContainer.innerHTML = workflowsList.map(w => {
-        const isAct = plugin.isEnabled;
-        return `
-        <div class="resource-item">
-          <div class="resource-info">
-            <div class="resource-name" style="display: flex; align-items: center; gap: 6px;" title="${escapeHtml(w.displayName || w.name)}">
-              <span style="width: 7px; height: 7px; border-radius: 50%; background: ${isAct ? '#34d399' : '#ef4444'}; box-shadow: 0 0 6px ${isAct ? 'rgba(52,211,153,0.6)' : 'rgba(239,68,68,0.6)'}; display: inline-block; flex-shrink: 0;"></span>
-              <span class="slash-cmd" style="font-size: 11px; padding: 1px 5px; font-weight: 700;">/${escapeHtml(w.name || w.id)}</span>
-              <span>${escapeHtml(w.displayName || w.name)}</span>
-            </div>
-            ${w.description ? `<div class="resource-desc" title="${escapeHtml(w.description)}">${escapeHtml(w.description)}</div>` : ''}
-          </div>
-          <div class="resource-actions">
-            ${pluginRepoInfo ? `
-              <button class="card-action-btn" title="GitHub: ${escapeHtml(pluginRepoInfo.label)}" onclick="event.stopPropagation(); openExternalUrl('${escapeQuotes(pluginRepoInfo.url)}', event)">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path>
-                </svg>
-              </button>
-            ` : ''}
-            <button class="card-action-btn" title="${t('openInEditor', 'Open in Editor')}" onclick="openFileInEditor('workflow', '${escapeQuotes(w.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-                <line x1="16" y1="13" x2="8" y2="13"></line>
-                <line x1="16" y1="17" x2="8" y2="17"></line>
-                <polyline points="10 9 9 9 8 9"></polyline>
-              </svg>
-            </button>
-            <button class="card-action-btn" title="${t('openFolder', 'Open Folder')}" onclick="openItemFolder('workflow', '${w.id}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(w.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-              </svg>
-            </button>
-            <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveItem('${w.id}', 'workflow', '${plugin.id}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(w.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <polyline points="17 8 21 12 17 16"></polyline>
-                <line x1="3" y1="12" x2="21" y2="12"></line>
-              </svg>
-            </button>
-            <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteItem('workflow', '${w.id}', '${escapeQuotes(w.displayName || w.id)}', '${escapeQuotes(w.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
-                <polyline points="3 6 5 6 21 6"></polyline>
-                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-              </svg>
-            </button>
-          </div>
-        </div>
-      `}).join('');
+      workflowsContainer.innerHTML = workflowsList.map(w => renderDetailRow({
+        titleAttr: w.displayName || w.name,
+        titleHtml: `${renderStatusDot(plugin.isEnabled)}<span class="slash-cmd" style="font-size: 11px; padding: 1px 5px; font-weight: 700;">/${escapeHtml(w.name || w.id)}</span><span>${escapeHtml(w.displayName || w.name)}</span>`,
+        descText: w.description || '',
+        actionsHtml: [
+          repoBtnHtml,
+          renderCardIconBtn('editor', t('openInEditor', 'Open in Editor'), `openFileInEditor('workflow', '${escapeQuotes(w.physicalPath)}')`),
+          renderCardIconBtn('folder', t('openFolder', 'Open Folder'), `openItemFolder('workflow', '${escapeQuotes(w.id)}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(w.physicalPath)}')`),
+          !isReadOnlyPlugin ? renderCardIconBtn('move', t('move', 'Move'), `moveItem('${escapeQuotes(w.id)}', 'workflow', '${escapeQuotes(plugin.id)}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(w.physicalPath)}')`) : '',
+          !isReadOnlyPlugin ? renderCardIconBtn('trash', t('deleteBtn', 'Delete'), `deleteItem('workflow', '${escapeQuotes(w.id)}', '${escapeQuotes(w.displayName || w.id)}', '${escapeQuotes(w.physicalPath)}')`) : ''
+        ].join('')
+      })).join('');
     }
   }
 
@@ -813,48 +607,20 @@ function renderPluginDetailsView() {
       mcpContainer.innerHTML = mcpList.map(m => {
         const isAct = plugin.isEnabled && (m.enabled !== false) && (!m.disabled);
         const cmdArgs = Array.isArray(m.args) ? m.args.join(' ') : (m.args || '');
-        const fullCmd = (m.command || '') + (cmdArgs ? ' ' + cmdArgs : '');
-        return `
-        <div class="resource-item">
-          <div class="resource-info">
-            <div class="resource-name" style="display: flex; align-items: center; gap: 6px;" title="${escapeHtml(m.name)}">
-              <span style="width: 7px; height: 7px; border-radius: 50%; background: ${isAct ? '#34d399' : '#ef4444'}; box-shadow: 0 0 6px ${isAct ? 'rgba(52,211,153,0.6)' : 'rgba(239,68,68,0.6)'}; display: inline-block; flex-shrink: 0;"></span>
-              <span>${escapeHtml(m.name)}</span>
-            </div>
-            <div class="resource-desc" style="font-family: monospace;" title="${escapeHtml(fullCmd)}">${escapeHtml(fullCmd) || t('noCommand', 'No command')}</div>
-          </div>
-          <div class="resource-actions">
-            <button class="card-action-btn" title="${t('openInEditor', 'Open in Editor')}" onclick="openFileInEditor('mcp', '${escapeQuotes(m.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-                <line x1="16" y1="13" x2="8" y2="13"></line>
-                <line x1="16" y1="17" x2="8" y2="17"></line>
-                <polyline points="10 9 9 9 8 9"></polyline>
-              </svg>
-            </button>
-            <button class="card-action-btn" title="${t('openFolder', 'Open Folder')}" onclick="openItemFolder('mcp', '${escapeQuotes(m.name)}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(m.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-              </svg>
-            </button>
-            ${!isReadOnlyPlugin ? `
-              <button class="card-action-btn" title="${t('move', 'Move')}" onclick="moveMcpServer('${escapeQuotes(m.name)}', '${escapeQuotes(m.physicalPath)}')">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <polyline points="17 8 21 12 17 16"></polyline>
-                  <line x1="3" y1="12" x2="21" y2="12"></line>
-                </svg>
-              </button>
-              <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteMcpServer('${escapeQuotes(m.name)}', '${escapeQuotes(m.physicalPath)}')">
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
-                  <polyline points="3 6 5 6 21 6"></polyline>
-                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                </svg>
-              </button>
-            ` : ''}
-          </div>
-        </div>
-      `}).join('');
+        const fullCmd = ((m.command || '') + (cmdArgs ? ' ' + cmdArgs : '')).trim() || t('noCommand', 'No command');
+        return renderDetailRow({
+          titleAttr: m.name,
+          titleHtml: `${renderStatusDot(isAct)}<span>${escapeHtml(m.name)}</span>`,
+          descText: fullCmd,
+          monoDesc: true,
+          actionsHtml: [
+            renderCardIconBtn('editor', t('openInEditor', 'Open in Editor'), `openFileInEditor('mcp', '${escapeQuotes(m.physicalPath)}')`),
+            renderCardIconBtn('folder', t('openFolder', 'Open Folder'), `openItemFolder('mcp', '${escapeQuotes(m.name)}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(m.physicalPath)}')`),
+            !isReadOnlyPlugin ? renderCardIconBtn('move', t('move', 'Move'), `moveMcpServer('${escapeQuotes(m.name)}', '${escapeQuotes(m.physicalPath)}')`) : '',
+            !isReadOnlyPlugin ? renderCardIconBtn('trash', t('deleteBtn', 'Delete'), `deleteMcpServer('${escapeQuotes(m.name)}', '${escapeQuotes(m.physicalPath)}')`) : ''
+          ].join('')
+        });
+      }).join('');
     }
   }
 
@@ -877,42 +643,16 @@ function renderPluginDetailsView() {
     hooksSection.style.display = hasHooks ? 'block' : 'none';
     const hooksContainer = document.getElementById('detail-hooks-list');
     if (hooksContainer && hasHooks) {
-      hooksContainer.innerHTML = hooksList.map(h => {
-        const isAct = plugin.isEnabled && (h.enabled !== false);
-        return `
-        <div class="resource-item">
-          <div class="resource-info">
-            <div class="resource-name" style="display: flex; align-items: center; gap: 6px;" title="${escapeHtml(h.displayName || h.name)}">
-              <span style="width: 7px; height: 7px; border-radius: 50%; background: ${isAct ? '#34d399' : '#ef4444'}; box-shadow: 0 0 6px ${isAct ? 'rgba(52,211,153,0.6)' : 'rgba(239,68,68,0.6)'}; display: inline-block; flex-shrink: 0;"></span>
-              <span>${escapeHtml(h.displayName || h.name)}</span>
-              ${h.event ? `<span class="slash-cmd" style="font-size: 10px; padding: 1px 5px; font-weight: 600;">${escapeHtml(h.event)}</span>` : ''}
-            </div>
-            <div class="resource-desc">${escapeHtml(h.command || '') || (h.type === 'file' ? t('file', 'File') : 'JSON')}</div>
-          </div>
-          <div class="resource-actions">
-            <button class="card-action-btn" title="${t('openInEditor', 'Open in Editor')}" onclick="openFileInEditor('hook', '${escapeQuotes(h.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-                <line x1="16" y1="13" x2="8" y2="13"></line>
-                <line x1="16" y1="17" x2="8" y2="17"></line>
-                <polyline points="10 9 9 9 8 9"></polyline>
-              </svg>
-            </button>
-            <button class="card-action-btn" title="${t('openFolder', 'Open Folder')}" onclick="openItemFolder('hook', '${h.id}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(h.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-              </svg>
-            </button>
-            <button class="card-action-btn" title="${t('deleteBtn', 'Delete')}" onclick="deleteItem('hook', '${h.id}', '${escapeQuotes(h.displayName || h.id)}', '${escapeQuotes(h.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2">
-                <polyline points="3 6 5 6 21 6"></polyline>
-                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-              </svg>
-            </button>
-          </div>
-        </div>
-      `}).join('');
+      hooksContainer.innerHTML = hooksList.map(h => renderDetailRow({
+        titleAttr: h.displayName || h.name,
+        titleHtml: `${renderStatusDot(plugin.isEnabled && (h.enabled !== false))}<span>${escapeHtml(h.displayName || h.name)}</span>${h.event ? `<span class="slash-cmd" style="font-size: 10px; padding: 1px 5px; font-weight: 600;">${escapeHtml(h.event)}</span>` : ''}`,
+        descText: h.command || (h.type === 'file' ? t('file', 'File') : 'JSON'),
+        actionsHtml: [
+          renderCardIconBtn('editor', t('openInEditor', 'Open in Editor'), `openFileInEditor('hook', '${escapeQuotes(h.physicalPath)}')`),
+          renderCardIconBtn('folder', t('openFolder', 'Open Folder'), `openItemFolder('hook', '${escapeQuotes(h.id)}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(h.physicalPath)}')`),
+          !isReadOnlyPlugin ? renderCardIconBtn('trash', t('deleteBtn', 'Delete'), `deleteHook('${escapeQuotes(h.name || h.id)}', '${escapeQuotes(h.physicalPath)}')`) : ''
+        ].join('')
+      })).join('');
     }
   }
 
@@ -931,38 +671,15 @@ function renderPluginDetailsView() {
     sidecarsSection.style.display = hasSidecars ? 'block' : 'none';
     const sidecarsContainer = document.getElementById('detail-sidecars-list');
     if (sidecarsContainer && hasSidecars) {
-      sidecarsContainer.innerHTML = sidecarsList.map((sc) => {
-        const isAct = Boolean(plugin.isEnabled);
-        return `
-        <div class="resource-item">
-          <div class="resource-info">
-            <div class="resource-name" style="display: flex; align-items: center; gap: 6px;" title="${escapeHtml(sc.displayName || sc.name)}">
-              <span style="width: 7px; height: 7px; border-radius: 50%; background: ${isAct ? '#34d399' : '#ef4444'}; box-shadow: 0 0 6px ${isAct ? 'rgba(52,211,153,0.6)' : 'rgba(239,68,68,0.6)'}; display: inline-block; flex-shrink: 0;"></span>
-              <span>${escapeHtml(sc.displayName || sc.name)}</span>
-              <span class="slash-cmd" style="font-size: 10px; padding: 1px 5px; font-weight: 600;">${escapeHtml(sc.id || sc.name)}</span>
-              ${sc.hasWebUi ? `<span class="res-tag active res-mcp" style="font-size: 9px; padding: 1px 5px;">${escapeHtml(t('sidecarWebUiBadge', 'UI Panel'))}</span>` : ''}
-            </div>
-            <div class="resource-desc" title="${escapeHtml(sc.description || '')}">${escapeHtml(sc.description || sc.command || 'sidecar.json')}</div>
-          </div>
-          <div class="resource-actions">
-            <button class="card-action-btn" title="${t('openInEditor', 'Open in Editor')}" onclick="openFileInEditor('mcp', '${escapeQuotes(sc.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-                <line x1="16" y1="13" x2="8" y2="13"></line>
-                <line x1="16" y1="17" x2="8" y2="17"></line>
-                <polyline points="10 9 9 9 8 9"></polyline>
-              </svg>
-            </button>
-            <button class="card-action-btn" title="${t('openFolder', 'Open Folder')}" onclick="openItemFolder('plugin', '${escapeQuotes(sc.id || sc.name)}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(sc.physicalPath)}')">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-              </svg>
-            </button>
-          </div>
-        </div>
-      `;
-      }).join('');
+      sidecarsContainer.innerHTML = sidecarsList.map((sc) => renderDetailRow({
+        titleAttr: sc.displayName || sc.name,
+        titleHtml: `${renderStatusDot(Boolean(plugin.isEnabled))}<span>${escapeHtml(sc.displayName || sc.name)}</span><span class="slash-cmd" style="font-size: 10px; padding: 1px 5px; font-weight: 600;">${escapeHtml(sc.id || sc.name)}</span>${sc.hasWebUi ? `<span class="res-tag active res-mcp" style="font-size: 9px; padding: 1px 5px;">${escapeHtml(t('sidecarWebUiBadge', 'UI Panel'))}</span>` : ''}`,
+        descText: sc.description || sc.command || 'sidecar.json',
+        actionsHtml: [
+          renderCardIconBtn('editor', t('openInEditor', 'Open in Editor'), `openFileInEditor('mcp', '${escapeQuotes(sc.physicalPath)}')`),
+          renderCardIconBtn('folder', t('openFolder', 'Open Folder'), `openItemFolder('plugin', '${escapeQuotes(sc.id || sc.name)}', ${plugin.isEnabled}, ${plugin.isLocal ? 'true' : 'false'}, '${escapeQuotes(sc.physicalPath)}')`)
+        ].join('')
+      })).join('');
     }
   }
 
@@ -975,6 +692,8 @@ function renderPluginDetailsView() {
 }
 window.renderPluginDetailsView = renderPluginDetailsView;
 
+let openingHeroEditThisTick = false;
+
 function startFieldEdit(fieldName) {
   if (typeof isDshReadOnlyMode === 'function' && isDshReadOnlyMode()) return;
   fieldName = normalizeFieldName(fieldName);
@@ -983,6 +702,11 @@ function startFieldEdit(fieldName) {
 
   const plugin = pluginsData.find(p => p.id === activePluginId || p.name === activePluginId);
   if (!plugin || plugin.isBuiltin || plugin.isProtected) return;
+
+  openingHeroEditThisTick = true;
+  setTimeout(() => {
+    openingHeroEditThisTick = false;
+  }, 0);
 
   // If another field is currently being edited, silently apply it first
   if (activeEditingField && activeEditingField !== fieldName) {
@@ -1150,24 +874,6 @@ function saveFieldEdit(fieldName, event, silent = false) {
 }
 window.saveFieldEdit = saveFieldEdit;
 
-// Backward-compatibility wrappers
-function enterHeroEditMode(field) {
-  startFieldEdit(field || 'displayName');
-}
-window.enterHeroEditMode = enterHeroEditMode;
-
-function exitHeroEditMode() {
-  cancelFieldEdit();
-}
-window.exitHeroEditMode = exitHeroEditMode;
-
-function saveHeroInlineEdit() {
-  if (activeEditingField) {
-    saveFieldEdit(activeEditingField);
-  }
-}
-window.saveHeroInlineEdit = saveHeroInlineEdit;
-
 function setupHeroInlineListeners() {
   if (heroInlineListenersBound) return;
   heroInlineListenersBound = true;
@@ -1203,14 +909,29 @@ function setupHeroInlineListeners() {
     });
   }
 
-  // Click-outside auto-apply: when clicking anywhere outside the active field's edit box
+  // Click-outside auto-apply: track pointerdown origin so drag-selecting inside input never closes it,
+  // and commit on click (after target button's own onclick/onchange fires on intact DOM nodes).
+  let pointerStartedInsideEditBox = false;
   document.addEventListener('pointerdown', (e) => {
-    if (!activeEditingField) return;
+    if (!activeEditingField) {
+      pointerStartedInsideEditBox = false;
+      return;
+    }
+    const cfg = HERO_FIELDS[activeEditingField];
+    const editBox = cfg ? document.getElementById(cfg.editBoxId) : null;
+    pointerStartedInsideEditBox = Boolean(editBox && editBox.contains(e.target));
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!activeEditingField || openingHeroEditThisTick) return;
+    if (pointerStartedInsideEditBox) {
+      pointerStartedInsideEditBox = false;
+      return;
+    }
     const cfg = HERO_FIELDS[activeEditingField];
     if (!cfg) return;
 
     const editBox = document.getElementById(cfg.editBoxId);
-    // If the click is inside the active edit box, let it proceed normally
     if (editBox && editBox.contains(e.target)) {
       return;
     }

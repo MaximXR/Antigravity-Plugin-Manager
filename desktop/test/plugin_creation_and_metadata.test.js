@@ -131,9 +131,6 @@ if (typeof describe === 'function') {
       assert(script.includes('function cancelFieldEdit'), 'cancelFieldEdit should be in bundled script');
       assert(script.includes('function saveFieldEdit'), 'saveFieldEdit should be in bundled script');
       assert(script.includes('function clearFieldInput'), 'clearFieldInput should be in bundled script');
-      assert(script.includes('function enterHeroEditMode'), 'enterHeroEditMode should be in bundled script');
-      assert(script.includes('function exitHeroEditMode'), 'exitHeroEditMode should be in bundled script');
-      assert(script.includes('function saveHeroInlineEdit'), 'saveHeroInlineEdit should be in bundled script');
       assert(script.includes('window.startFieldEdit = startFieldEdit'), 'startFieldEdit should be exposed to window');
       assert(script.includes('window.cancelFieldEdit = cancelFieldEdit'), 'cancelFieldEdit should be exposed to window');
       assert(script.includes('window.saveFieldEdit = saveFieldEdit'), 'saveFieldEdit should be exposed to window');

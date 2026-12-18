@@ -12,6 +12,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const crypto = require('node:crypto');
 const fsUtils = require('./fsUtils');
 const scanners = require('./scanners');
 const sharedCore = require('./shared-core/index.cjs');
@@ -265,89 +266,11 @@ function resolveDshStatePaths(explicitPaths = null) {
   };
 }
 
-function getProjectManifestPath(wsRoot) {
-  return path.join(wsRoot, '.dsh', 'sets.json');
-}
-
-function readSetMcpDetails(setDir) {
-  const candidates = ['mcp_config.json', '.mcp.json', 'mcp.json'];
-  let mcpConfigFile = null;
-  let rawServers = null;
-
-  for (const name of candidates) {
-    const p = path.join(setDir, name);
-    if (!fs.existsSync(p)) continue;
-    mcpConfigFile = name;
-    const doc = readJsonSafe(p);
-    if (doc && typeof doc === 'object' && !Array.isArray(doc)) {
-      rawServers = doc.mcpServers || doc.servers || {};
-    }
-    break;
-  }
-
-  if (!rawServers) {
-    const manifestCandidates = [
-      'plugin.json',
-      path.join('.claude-plugin', 'plugin.json'),
-      path.join('.cursor-plugin', 'plugin.json'),
-      'gemini-extension.json',
-    ];
-    for (const rel of manifestCandidates) {
-      const p = path.join(setDir, rel);
-      if (!fs.existsSync(p)) continue;
-      const doc = readJsonSafe(p);
-      if (!doc || typeof doc !== 'object' || doc.mcpServers === undefined) continue;
-      if (typeof doc.mcpServers === 'string' && doc.mcpServers.trim()) {
-        const ref = path.resolve(setDir, doc.mcpServers.trim());
-        if (fsUtils.isSameOrSubpathOf(ref, setDir) && fs.existsSync(ref)) {
-          const refDoc = readJsonSafe(ref);
-          if (refDoc && typeof refDoc === 'object') {
-            rawServers = refDoc.mcpServers || refDoc.servers || {};
-            mcpConfigFile = path.relative(setDir, ref);
-          }
-        }
-      } else if (doc.mcpServers && typeof doc.mcpServers === 'object') {
-        rawServers = doc.mcpServers;
-        mcpConfigFile = rel;
-      }
-      break;
-    }
-  }
-
-  const serverDefs = [];
-  if (rawServers && typeof rawServers === 'object' && !Array.isArray(rawServers)) {
-    for (const [key, val] of Object.entries(rawServers)) {
-      if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
-      if (val.enabled === false) continue;
-      const forceAllToolsEager = val.force_all_tools_eager === true || val.forceAllToolsEager === true;
-      const declaredMode = sharedCore.normalizeMcpMode(val.mode || val.loadingMode);
-      const eagerTools = [];
-      const lazyTools = [];
-      if (val.tools && typeof val.tools === 'object' && !Array.isArray(val.tools)) {
-        for (const [tName, tCfg] of Object.entries(val.tools)) {
-          if (!tName.trim() || !tCfg || typeof tCfg !== 'object') continue;
-          if (tCfg.eager === true) eagerTools.push(tName.trim());
-          else if (tCfg.eager === false) lazyTools.push(tName.trim());
-        }
-      }
-      serverDefs.push({
-        name: key,
-        rawConfig: val,
-        forceAllToolsEager,
-        declaredMode,
-        eagerTools,
-        lazyTools,
-      });
-    }
-  }
-
-  return {
-    mcpConfigFile,
-    canWriteMcpFile: Boolean(mcpConfigFile && sharedCore.DEDICATED_MCP_FILES.has(mcpConfigFile)),
-    serverDefs,
-    servers: serverDefs.map((s) => s.name),
-    mcpConfigMode: sharedCore.summarizeSetConfigMcpMode(serverDefs),
-  };
+function getProjectManifestPath(wsRoot, manifestName = null) {
+  const rel = (typeof manifestName === 'string' && manifestName.trim())
+    ? manifestName.trim()
+    : path.join('.dsh', 'sets.json');
+  return path.join(wsRoot, rel);
 }
 
 function scanDshRules(dshHome, validRoots, plugins) {
@@ -385,7 +308,7 @@ function scanDshRules(dshHome, validRoots, plugins) {
     const isEnabled = !isEmpty && !isNonAlwaysSkipped && parentEnabled !== false;
 
     rules.push({
-      id: `dsh-rule-${Buffer.from(norm).toString('base64url').slice(0, 22)}`,
+      id: `dsh-rule-${crypto.createHash('sha256').update(norm).digest('base64url').slice(0, 22)}`,
       name: fileName,
       displayName,
       description: String(description).replace(/\s+/g, ' ').trim().slice(0, 260),
@@ -448,10 +371,15 @@ function scanDshRules(dshHome, validRoots, plugins) {
 }
 
 function scanDshMcpServers(plugins, livePool = []) {
+  const poolByKey = new Map();
   const poolByName = new Map();
   if (Array.isArray(livePool)) {
     for (const entry of livePool) {
-      if (entry && entry.name) poolByName.set(String(entry.name).toLowerCase(), entry);
+      if (!entry) continue;
+      if (entry.key) poolByKey.set(String(entry.key), entry);
+      if (entry.name && !poolByName.has(String(entry.name).toLowerCase())) {
+        poolByName.set(String(entry.name).toLowerCase(), entry);
+      }
     }
   }
   const list = [];
@@ -464,7 +392,10 @@ function scanDshMcpServers(plugins, livePool = []) {
       const url = raw.url || raw.serverUrl || raw.httpUrl || '';
       const cmd = raw.command || '';
       const args = Array.isArray(raw.args) ? raw.args.join(' ') : (raw.args || '');
-      const poolRow = poolByName.get(String(srv.name).toLowerCase()) || null;
+      const computedKey = srv.poolKey || (srv.config ? sharedCore.mcpServerPoolKey(srv.config) : '');
+      const poolRow = (computedKey ? poolByKey.get(computedKey) : null)
+        || (!computedKey ? poolByName.get(String(srv.name).toLowerCase()) : null)
+        || null;
       list.push({
         id: `dsh-mcp-${p.id}-${srv.name}`,
         name: srv.name,
@@ -482,7 +413,7 @@ function scanDshMcpServers(plugins, livePool = []) {
         dshToolCount: poolRow ? (poolRow.toolCount || 0) : 0,
         dshConsumers: poolRow ? (poolRow.consumers || 0) : 0,
         dshPoolError: poolRow ? (poolRow.error || null) : null,
-        dshPoolKey: poolRow ? (poolRow.key || srv.name) : srv.name,
+        dshPoolKey: poolRow ? (poolRow.key || computedKey || srv.name) : (computedKey || srv.name),
       });
     }
   }
@@ -552,7 +483,7 @@ function collectDshData(workspaceRoots = [], extraPayload = {}, explicitPaths = 
   let projectSkills = new Map();
   let projectMcpModes = new Map();
   if (primaryProject) {
-    const projDoc = readJsonSafe(getProjectManifestPath(primaryProject)) || {};
+    const projDoc = readJsonSafe(getProjectManifestPath(primaryProject, explicitPaths && explicitPaths.manifestName)) || {};
     projectSets = sharedCore.triMap(projDoc.sets);
     projectSkills = sharedCore.triMap(projDoc.skills);
     projectMcpModes = sharedCore.modeMap(projDoc.mcpModes);
@@ -579,9 +510,19 @@ function collectDshData(workspaceRoots = [], extraPayload = {}, explicitPaths = 
       seenSetIds.add(lowerId);
 
       const setDir = path.join(src.path, ent.name);
-      const pInfo = fsUtils.readPluginInfo(setDir);
-      const mcpInfo = readSetMcpDetails(setDir);
-      const selfDisabled = pInfo.disabled === true;
+      const baseInfo = fsUtils.readPluginInfo(setDir);
+      const meta = sharedCore.readSetManifestMeta(setDir, ent.name, readJsonSafe);
+      const mcpInfo = sharedCore.readSetMcpServers(setDir, readJsonSafe);
+      const selfDisabled = meta.selfDisabled === true || baseInfo.disabled === true;
+      const pInfo = {
+        ...baseInfo,
+        displayName: meta.title || baseInfo.displayName || ent.name,
+        description: meta.description || baseInfo.description || '',
+        version: meta.version || baseInfo.version || '',
+        author: meta.author || baseInfo.author || '',
+        repository: baseInfo.repository || meta.repository || null,
+        disabled: selfDisabled,
+      };
 
       setBases.set(lowerId, {
         value: selfDisabled ? false : src.effectiveNewStatus,
@@ -598,10 +539,10 @@ function collectDshData(workspaceRoots = [], extraPayload = {}, explicitPaths = 
         sourceLabel: storeLabel,
         storeDir: src.path,
         hasMcp: mcpInfo.servers.length > 0 || Boolean(pInfo.hasMcp),
-        servers: mcpInfo.servers,
-        serverDefs: mcpInfo.serverDefs,
-        _dshServerDefs: mcpInfo.serverDefs,
-        mcpConfigFile: mcpInfo.mcpConfigFile,
+        servers: mcpInfo.servers.map((s) => s.name),
+        serverDefs: mcpInfo.servers,
+        _dshServerDefs: mcpInfo.servers,
+        mcpConfigFile: mcpInfo.file || null,
         canWriteMcpFile: mcpInfo.canWriteMcpFile,
         mcpConfigMode: mcpInfo.mcpConfigMode,
       });
@@ -649,13 +590,20 @@ function collectDshData(workspaceRoots = [], extraPayload = {}, explicitPaths = 
     };
     delete out.serverDefs;
     if (Array.isArray(out.skills)) {
-      out.skills = out.skills.map((s) => ({
-        ...s,
-        isPlugin: true,
-        pluginId: out.id,
-        pluginName: out.displayName || out.name,
-        isEnabled: out.isEnabled,
-      }));
+      out.skills = out.skills.map((s) => {
+        const isRejectedByDsh = Boolean(s.kebabInvalid || s.skillValidationError);
+        return {
+          ...s,
+          isPlugin: true,
+          pluginId: out.id,
+          pluginName: out.displayName || out.name,
+          isSkippedByEngine: isRejectedByDsh,
+          engineErrorText: s.kebabInvalid
+            ? `Имя «${s.name}» не в kebab-case: DSH отбрасывает навык при загрузке`
+            : s.skillValidationError,
+          isEnabled: !isRejectedByDsh && Boolean(out.isEnabled),
+        };
+      });
     }
     return out;
   });
@@ -676,13 +624,22 @@ function collectDshData(workspaceRoots = [], extraPayload = {}, explicitPaths = 
 
     for (const ent of entries) {
       if (ent.name.startsWith('.')) continue;
-      if (!ent.isDirectory() && !ent.isSymbolicLink()) continue;
-      const skillDir = path.join(src.path, ent.name);
-      const skillMd = fsUtils.getSkillMdPath(skillDir);
-      if (!skillMd) continue;
+      const fullCandidate = path.join(src.path, ent.name);
+      let isDirLike = ent.isDirectory();
+      let isMdFile = ent.isFile() && ent.name.toLowerCase().endsWith('.md');
+      if (!isDirLike && !isMdFile && ent.isSymbolicLink()) {
+        try {
+          const st = fs.statSync(fullCandidate);
+          isDirLike = st.isDirectory();
+          isMdFile = st.isFile() && ent.name.toLowerCase().endsWith('.md');
+        } catch (_) {}
+      }
+      if (!isDirLike && !isMdFile) continue;
+      if (isDirLike && !fsUtils.getSkillMdPath(fullCandidate)) continue;
 
-      const sInfo = fsUtils.readSkillInfo(skillDir);
-      const dshKey = sInfo.name || ent.name;
+      const sInfo = fsUtils.readSkillInfo(fullCandidate);
+      const baseId = isMdFile ? path.basename(ent.name, path.extname(ent.name)) : ent.name;
+      const dshKey = sInfo.name || baseId;
       const lowerKey = dshKey.toLowerCase();
       if (seenSkillKeys.has(lowerKey)) continue;
       seenSkillKeys.add(lowerKey);
@@ -696,7 +653,7 @@ function collectDshData(workspaceRoots = [], extraPayload = {}, explicitPaths = 
         ...sInfo,
         id: dshKey,
         rawId: dshKey,
-        physicalPath: skillDir,
+        physicalPath: fullCandidate,
         source: 'configured',
         sourceLabel: storeLabel,
       });
@@ -748,7 +705,7 @@ function collectDshData(workspaceRoots = [], extraPayload = {}, explicitPaths = 
           pluginId: p.id,
           pluginName: p.displayName || p.name,
           isPlugin: true,
-          isEnabled: p.isEnabled,
+          isEnabled: Boolean(s.isEnabled),
         });
       }
     }
@@ -837,9 +794,9 @@ function writeDshGlobalSwitch(kind, id, enable, explicitPaths = null) {
 /**
  * Per-project set/skill switch mutation in `<wsRoot>/.dsh/sets.json`.
  */
-function writeDshProjectSwitch(wsRoot, kind, id, action) {
+function writeDshProjectSwitch(wsRoot, kind, id, action, explicitPaths = null) {
   if (!wsRoot) throw new Error('Рабочая папка проекта не выбрана.');
-  const manifestFile = getProjectManifestPath(wsRoot);
+  const manifestFile = getProjectManifestPath(wsRoot, explicitPaths && explicitPaths.manifestName);
   const doc = readJsonMutable(manifestFile);
   const normalizedVal = action === 'enable' ? true : (action === 'disable' ? false : null);
   doc.version = MANIFEST_VERSION;
@@ -867,49 +824,10 @@ function writeDshMcpMode({ scope, wsRoot, setId, mode, writeToFile = false, phys
       throw new Error(`Файл ${fileName} не найден в ${physicalPath}`);
     }
     const current = readJsonMutable(targetPath);
-    const containerKey = current.mcpServers && typeof current.mcpServers === 'object' && !Array.isArray(current.mcpServers)
-      ? 'mcpServers'
-      : (current.servers && typeof current.servers === 'object' && !Array.isArray(current.servers) ? 'servers' : null);
-    if (!containerKey) {
-      throw new Error(`В ${fileName} отсутствует секция mcpServers.`);
+    const { changed, nextDoc } = sharedCore.applyMcpModeToServerContainer(current, mode, fileName);
+    if (changed) {
+      sharedCore.writeJsonAtomicSync(targetPath, nextDoc);
     }
-    const nextContainer = {};
-    for (const [srvKey, rawSrv] of Object.entries(current[containerKey])) {
-      if (!rawSrv || typeof rawSrv !== 'object' || Array.isArray(rawSrv)) {
-        nextContainer[srvKey] = rawSrv;
-        continue;
-      }
-      const srv = { ...rawSrv };
-      delete srv.forceAllToolsEager;
-      delete srv.loadingMode;
-      if (mode === 'eager') {
-        srv.force_all_tools_eager = true;
-        delete srv.mode;
-      } else if (mode === 'brief') {
-        delete srv.force_all_tools_eager;
-        srv.mode = 'brief';
-      } else {
-        delete srv.force_all_tools_eager;
-        delete srv.mode;
-      }
-      if (mode === 'brief' || mode === 'lazy' || mode === 'auto' || !mode) {
-        if (srv.tools && typeof srv.tools === 'object' && !Array.isArray(srv.tools)) {
-          const cleanedTools = {};
-          for (const [tKey, tVal] of Object.entries(srv.tools)) {
-            if (tVal && typeof tVal === 'object' && !Array.isArray(tVal)) {
-              const copy = { ...tVal };
-              delete copy.eager;
-              if (Object.keys(copy).length > 0) cleanedTools[tKey] = copy;
-            }
-          }
-          if (Object.keys(cleanedTools).length > 0) srv.tools = cleanedTools;
-          else delete srv.tools;
-        }
-      }
-      nextContainer[srvKey] = srv;
-    }
-    current[containerKey] = nextContainer;
-    sharedCore.writeJsonAtomicSync(targetPath, current);
     return;
   }
 
@@ -940,7 +858,7 @@ function writeDshMcpMode({ scope, wsRoot, setId, mode, writeToFile = false, phys
   }
 
   if (!wsRoot) throw new Error('Рабочая папка проекта не выбрана.');
-  const manifestFile = getProjectManifestPath(wsRoot);
+  const manifestFile = getProjectManifestPath(wsRoot, explicitPaths && explicitPaths.manifestName);
   const doc = readJsonMutable(manifestFile);
   doc.version = MANIFEST_VERSION;
   if (doc.sets === undefined) doc.sets = {};
@@ -951,7 +869,7 @@ function writeDshMcpMode({ scope, wsRoot, setId, mode, writeToFile = false, phys
 }
 
 /**
- * Connect / disconnect / replace / toggle newStatus for a store or skills directory in DSH `sources.json`.
+ * Connect a store or skills directory in DSH `sources.json` (used for standalone disk-fixture tests).
  */
 function addDshSourceFolder(folderPath, category = 'plugins', explicitPaths = null) {
   const { sourcesFile } = resolveDshStatePaths(explicitPaths);
@@ -973,56 +891,6 @@ function addDshSourceFolder(folderPath, category = 'plugins', explicitPaths = nu
   });
 }
 
-function removeDshSourceFolder(folderPath, explicitPaths = null) {
-  const { sourcesFile } = resolveDshStatePaths(explicitPaths);
-  const targetNorm = path.resolve(String(folderPath)).toLowerCase();
-  const targetCanon = sharedCore.canonicalPath(folderPath).toLowerCase();
-  const doc = readJsonMutable(sourcesFile);
-  const rows = sharedCore.sourceRows(doc.sources).filter((r) => {
-    const rp = r.path.toLowerCase();
-    return rp !== targetNorm && rp !== targetCanon;
-  });
-  sharedCore.writeJsonAtomicSync(sourcesFile, {
-    version: SOURCES_VERSION,
-    sources: sharedCore.sourceDocument(rows),
-  });
-}
-
-function replaceDshSourceFolder(oldPath, newPath, explicitPaths = null) {
-  const { sourcesFile } = resolveDshStatePaths(explicitPaths);
-  const oldNorm = path.resolve(String(oldPath)).toLowerCase();
-  const oldCanon = sharedCore.canonicalPath(oldPath).toLowerCase();
-  const newCanon = sharedCore.canonicalPath(newPath);
-  const doc = readJsonMutable(sourcesFile);
-  const rows = sharedCore.sourceRows(doc.sources).map((r) => {
-    const rp = r.path.toLowerCase();
-    if (rp === oldNorm || rp === oldCanon) {
-      return { ...r, path: newCanon };
-    }
-    return r;
-  });
-  sharedCore.writeJsonAtomicSync(sourcesFile, {
-    version: SOURCES_VERSION,
-    sources: sharedCore.sourceDocument(rows),
-  });
-}
-
-function setDshSourceNewStatus(folderPath, enableNew, explicitPaths = null) {
-  const { sourcesFile } = resolveDshStatePaths(explicitPaths);
-  const targetCanon = sharedCore.canonicalPath(folderPath).toLowerCase();
-  const doc = readJsonMutable(sourcesFile);
-  const rows = sharedCore.sourceRows(doc.sources).map((r) => {
-    if (r.path.toLowerCase() === targetCanon) {
-      return { ...r, newStatus: Boolean(enableNew) };
-    }
-    return r;
-  });
-  sharedCore.writeJsonAtomicSync(sourcesFile, {
-    version: SOURCES_VERSION,
-    sources: sharedCore.sourceDocument(rows),
-  });
-}
-
 module.exports = {
   resolveDshStatePaths,
   detectDshInstallation,
@@ -1033,7 +901,4 @@ module.exports = {
   writeDshProjectSwitch,
   writeDshMcpMode,
   addDshSourceFolder,
-  removeDshSourceFolder,
-  replaceDshSourceFolder,
-  setDshSourceNewStatus,
 };

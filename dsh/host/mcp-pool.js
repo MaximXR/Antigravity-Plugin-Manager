@@ -10,7 +10,9 @@ import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ownVersion } from './profile.js';
 import { getService, messageOf, setBoundedMap } from './util.js';
+import { artifactCore } from './vendor.js';
 
 const MAX_PUBLIC_NAME_LENGTH = 64;
 const INVALID_NAME_CHARS = /[^A-Za-z0-9_-]/g;
@@ -37,35 +39,11 @@ export function publicToolName(serverName, rawName) {
   return `${normalized.slice(0, MAX_PUBLIC_NAME_LENGTH - HASH_LENGTH - 1)}_${hash}`;
 }
 
-function stableStringify(value) {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
-  const keys = Object.keys(value).sort();
-  return `{${keys.map(k => `${JSON.stringify(k)}:${stableStringify(value[k])}`).join(',')}}`;
-}
-
 /**
- * Identity key for a shared MCP process.
- * `disabledTools` and `toolCallTimeoutMs` are excluded because they can vary per
- * consumer without requiring a separate OS process.
+ * Identity key for a shared MCP process (delegated to SSOT `@local/ai-artifact-core`).
  */
 export function serverPoolKey(config) {
-  const identity = config.transport === 'streamable-http'
-    ? {
-        serverName: config.serverName,
-        transport: 'streamable-http',
-        url: config.url,
-        headers: config.headers ?? {},
-      }
-    : {
-        serverName: config.serverName,
-        transport: 'stdio',
-        command: config.command,
-        args: config.args ?? [],
-        env: config.env ?? {},
-        cwd: config.cwd ?? '',
-      };
-  return `${config.serverName}:${createHash('sha256').update(stableStringify(identity)).digest('hex').slice(0, 16)}`;
+  return artifactCore.mcpServerPoolKey(config);
 }
 
 function withDeadline(promise, ms, label, externalSignal) {
@@ -532,7 +510,7 @@ class SharedMcpEntry {
   }
 
   async ensureConnected(timeoutMs = this.pool.options.startupTimeoutMs, signal, options = {}) {
-    if (this.disposed) throw new Error(`MCP server "${this.serverName}" is closed`);
+    if (this.disposed || this.pool.disposed) throw new Error(`MCP server "${this.serverName}" is closed`);
     if (this.status === 'connected' && this.client !== undefined) return;
     if (signal?.aborted) {
       throw signal.reason ?? new Error(`MCP "${this.serverName}" startup: aborted`);
@@ -585,7 +563,7 @@ class SharedMcpEntry {
 
     const lifetime = new AbortController();
     const client = new runtime.Client(
-      { name: 'dsh-project-sets-pool', version: '1.2.28' },
+      { name: 'dsh-project-sets-pool', version: ownVersion() },
       {
         capabilities: {},
         versionNegotiation: { mode: 'auto' },
@@ -820,15 +798,16 @@ class SharedMcpEntry {
   }
 
   async callTool(rawName, args, exec, callTimeoutMs) {
+    const callerSignal = exec?.signal ?? exec?.abort?.signal;
     if (this.status !== 'connected' || this.client === undefined) {
-      await this.ensureConnected(this.pool.options.startupTimeoutMs, exec?.signal);
+      await this.ensureConnected(this.pool.options.startupTimeoutMs, callerSignal);
     }
     const client = this.client;
     const lifetimeSignal = this.lifetime?.signal;
     if (client === undefined) {
       throw new Error(`MCP server "${this.serverName}" is disconnected`);
     }
-    const signals = [exec?.signal, lifetimeSignal].filter(Boolean);
+    const signals = [callerSignal, lifetimeSignal].filter(Boolean);
     const combinedSignal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
     const effectiveTimeout = callTimeoutMs ?? this.config.toolCallTimeoutMs ?? this.pool.options.defaultToolCallTimeoutMs;
     const toolMeta = this.tools.find(t => t.name === rawName);
@@ -843,15 +822,16 @@ class SharedMcpEntry {
   }
 
   async requestResource(request, exec, callTimeoutMs) {
+    const callerSignal = exec?.signal ?? exec?.abort?.signal;
     if (this.status !== 'connected' || this.client === undefined) {
-      await this.ensureConnected(this.pool.options.startupTimeoutMs, exec?.signal);
+      await this.ensureConnected(this.pool.options.startupTimeoutMs, callerSignal);
     }
     const client = this.client;
     const lifetimeSignal = this.lifetime?.signal;
     if (client === undefined) {
       throw new Error(`MCP server "${this.serverName}" is disconnected`);
     }
-    const signals = [exec?.signal, lifetimeSignal].filter(Boolean);
+    const signals = [callerSignal, lifetimeSignal].filter(Boolean);
     const combinedSignal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
     const options = {
       signal: combinedSignal,
@@ -929,6 +909,9 @@ export class SharedMcpPool {
   }
 
   getOrCreate(config) {
+    if (this.disposed) {
+      throw new Error('SharedMcpPool is disposed');
+    }
     const key = serverPoolKey(config);
     let entry = this.entries.get(key);
     if (entry === undefined || entry.disposed) {
@@ -1001,8 +984,8 @@ export class SharedMcpPool {
       .sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  async disposeAll() {
-    this.disposed = true;
+  async disposeAll({ permanent = false } = {}) {
+    if (permanent) this.disposed = true;
     const entries = [...this.entries.values()];
     this.entries.clear();
     await Promise.allSettled(entries.map(entry => entry.closeConnection('closed')));

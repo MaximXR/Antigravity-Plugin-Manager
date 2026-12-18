@@ -254,7 +254,7 @@ function ProjectSetsSettingsCard({ ctx }) {
       h('button', {
         type: 'button',
         className: 'psx-btn psx-btn-xs',
-        onClick: () => UiStore.openProjectSetsPanel(ctx, 'all'),
+        onClick: () => UiStore.openProjectSetsPanel(ctx),
       }, 'Открыть панель «Плагины проекта» ↗')),
     err ? h('div', { className: 'psx-error' }, `⚠ ${err}`) : null,
     ...rows.map(r => h('div', { className: 'psx-settings-row', key: r.key },

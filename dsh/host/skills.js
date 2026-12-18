@@ -9,7 +9,6 @@ import { artifactCore } from './vendor.js';
 
 export const {
   SKILL_NAME_PATTERN,
-  frontmatterBoolean,
   parseFrontmatter,
   inspectSkillText,
   writeSkillMarks,

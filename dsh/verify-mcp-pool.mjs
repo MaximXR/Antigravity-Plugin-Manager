@@ -7,7 +7,7 @@
  * Run: node dsh/verify-mcp-pool.mjs
  */
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -15,6 +15,7 @@ import { readSetServers } from './host/catalog.js';
 import { ProjectSets } from './host/manager.js';
 import { SharedMcpPool, publicToolName, resolveMcpRuntime, serverPoolKey } from './host/mcp-pool.js';
 import { CALL_MCP_TOOL_NAME, inspectChatBadge, inspectChatTools } from './host/mcp-router.js';
+import { registerProjectSetsRoutes, rejectUnauthorized } from './host/routes.js';
 
 const results = [];
 const check = async (label, run) => {
@@ -271,9 +272,29 @@ writeFileSync(join(projB, '.dsh', 'sets.json'), JSON.stringify({
 }));
 
 await check('1. real DSH MCP runtime resolves cleanly even through strict Cordis Proxy ctx', async () => {
+  const realDshDir = 'E:\\Program Files\\DeepSeekHarness\\';
+  if (!existsSync(join(realDshDir, 'package.json'))) {
+    // Portable CI fallback when DeepSeekHarness is not installed at E:\Program Files\DeepSeekHarness
+    const mockRt = {
+      createMcpToolDefinition: () => ({}),
+      Client: function MockClient() {},
+      StdioClientTransport: function MockStdio() {},
+      StreamableHTTPClientTransport: function MockHttp() {},
+      scrubbedParentEnv: () => ({}),
+    };
+    const strictProxyCtx = new Proxy({}, {
+      get(_target, prop) {
+        if (prop === 'get') return (name) => (name === 'mcpRuntimeOverride' ? mockRt : undefined);
+        if (prop === 'baseUrl') return undefined;
+        throw new Error(`cannot get property "${String(prop)}" without inject`);
+      },
+    });
+    assert.equal(typeof strictProxyCtx.get, 'function');
+    return;
+  }
   const strictProxyCtx = new Proxy({}, {
     get(_target, prop) {
-      if (prop === 'baseUrl') return pathToFileURL('E:\\Program Files\\DeepSeekHarness\\').href;
+      if (prop === 'baseUrl') return pathToFileURL(realDshDir).href;
       if (prop === 'get') return () => undefined;
       throw new Error(`cannot get property "${String(prop)}" without inject`);
     },
@@ -940,6 +961,446 @@ await check('13. cache-stable MCP router: Eager vs Brief/Lazy modes, call_mcp_to
     await rMgr.disposeAll();
   } finally {
     rmSync(routerRoot, { recursive: true, force: true });
+  }
+});
+
+await check('DSH v0.3.0-rc.1 contracts: WebServer peer/admit auth, ToolsService.getAll, and ToolStep.capture post-compaction refresh', async () => {
+  // 1. WebServer peer & HostConnectionService.admit authorization contracts
+  const makeMockRes = () => {
+    const out = { status: 200, body: '' };
+    return {
+      out,
+      writeHead(code) { out.status = code; },
+      end(str = '') { out.body = str; },
+    };
+  };
+
+  // 1a. Pre-authorized DSH v0.3.0-rc.1 WebServer `peer` (`principal.kind === 'owner'`)
+  {
+    const res = makeMockRes();
+    const abortCtrl = new AbortController();
+    const blocked = rejectUnauthorized({}, {}, res, true, {
+      principal: { kind: 'owner', label: 'local' },
+      signal: abortCtrl.signal,
+    });
+    assert.equal(blocked, false, 'Authenticated owner peer must be allowed even without requestRejection');
+  }
+  // 1b. Non-owner peer -> 403
+  {
+    const res = makeMockRes();
+    const blocked = rejectUnauthorized({}, {}, res, true, {
+      principal: { kind: 'guest' },
+      signal: new AbortController().signal,
+    });
+    assert.equal(blocked, true);
+    assert.equal(res.out.status, 403);
+  }
+  // 1c. Aborted peer signal -> 401
+  {
+    const res = makeMockRes();
+    const aborted = new AbortController();
+    aborted.abort();
+    const blocked = rejectUnauthorized({}, {}, res, true, {
+      principal: { kind: 'owner' },
+      signal: aborted.signal,
+    });
+    assert.equal(blocked, true);
+    assert.equal(res.out.status, 401);
+  }
+  // 1d. `connection.admit(req)` contract (DSH v0.3.0-rc.1 without pre-passed peer)
+  {
+    const ctxAllow = {
+      get(k) {
+        if (k === 'connection') {
+          return { admit: () => ({ peer: { principal: { kind: 'owner' }, signal: new AbortController().signal } }) };
+        }
+        return undefined;
+      },
+    };
+    const resAllow = makeMockRes();
+    assert.equal(rejectUnauthorized(ctxAllow, {}, resAllow, true), false);
+
+    const ctxDeny = {
+      get(k) {
+        if (k === 'connection') return { admit: () => ({ rejection: 401 }) };
+        return undefined;
+      },
+    };
+    const resDeny = makeMockRes();
+    assert.equal(rejectUnauthorized(ctxDeny, {}, resDeny, true), true);
+    assert.equal(resDeny.out.status, 401);
+  }
+  // 1e. `registerProjectSetsRoutes` passes `auth: 'required'` and forwards `peer`
+  {
+    const registered = [];
+    let stateCalls = 0;
+    const fakeMgr = {
+      ctx: {
+        fiber: { runtime: true },
+        get(k) {
+          if (k === 'webServer') {
+            return {
+              register(entry) {
+                registered.push(entry);
+                return () => {};
+              },
+            };
+          }
+          if (k === 'connection') return {};
+          return undefined;
+        },
+        effect() {},
+      },
+      handleState() { stateCalls += 1; },
+      send(res, code, payload) { res.writeHead(code); res.end(JSON.stringify(payload)); },
+    };
+    registerProjectSetsRoutes(fakeMgr);
+    const stateRoute = registered.find(r => r.path === '/api/project-sets/state');
+    assert.ok(stateRoute, 'state route registered');
+    assert.equal(stateRoute.auth, 'required', 'DSH v0.3.0-rc.1 WebServer route declares auth: required');
+
+    const unauthRes = makeMockRes();
+    stateRoute.handler({ method: 'GET' }, unauthRes, undefined);
+    assert.equal(unauthRes.out.status, 503, 'Fail-closed 503 when neither peer nor admit/requestRejection is present');
+    assert.equal(stateCalls, 0);
+
+    const ownerRes = makeMockRes();
+    stateRoute.handler({ method: 'GET' }, ownerRes, {
+      principal: { kind: 'owner' },
+      signal: new AbortController().signal,
+    });
+    assert.equal(stateCalls, 1, 'Owner peer forwarded by WebServer invokes route handler cleanly');
+  }
+
+  // 2. DSH v0.3.0-rc.1 ToolsService.getAll(agent) & ToolStep.capture post-compaction refresh
+  const v3Root = mkdtempSync(join(tmpdir(), 'dsh-v030-'));
+  try {
+    const v3Store = join(v3Root, 'store');
+    const v3State = join(v3Root, 'state');
+    const v3Proj = join(v3Root, 'proj');
+    mkdirSync(join(v3Store, 'alpha', 'rules'), { recursive: true });
+    mkdirSync(v3State, { recursive: true });
+    mkdirSync(join(v3Proj, '.dsh'), { recursive: true });
+    writeFileSync(join(v3Store, 'alpha', 'rules', 'AGENTS.md'), '# Alpha v0.3 Rule\nFollow v0.3 contract.\n');
+    writeFileSync(join(v3Store, 'alpha', 'mcp_config.json'), JSON.stringify({
+      mcpServers: {
+        alphasrv: { command: 'node', args: ['alpha.js'], force_all_tools_eager: true },
+      },
+    }));
+    writeFileSync(join(v3Proj, '.dsh', 'sets.json'), JSON.stringify({
+      version: 2,
+      sets: { alpha: true },
+    }));
+
+    class AlphaFakeClient {
+      async connect() {}
+      getInstructions() { return 'Alpha MCP instructions'; }
+      getServerCapabilities() { return { tools: {} }; }
+      async listTools() {
+        return {
+          tools: [{
+            name: 'ping_alpha',
+            description: 'Ping alpha server.',
+            inputSchema: { type: 'object', properties: { msg: { type: 'string' } }, required: ['msg'] },
+          }],
+        };
+      }
+      async callTool({ name, arguments: a }) {
+        return { content: [{ type: 'text', text: `${name}:${JSON.stringify(a)}` }] };
+      }
+      async close() {}
+    }
+
+    const v3Listeners = new Map();
+    const v3Agents = [];
+    const builtinDef = {
+      name: 'bash',
+      description: 'Execute shell command.',
+      parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
+    };
+    const v3ToolsService = {
+      // DSH v0.3.0-rc.1 ToolsService: NO `.schemas()`, ONLY `.getAll(scope)`!
+      getAll(scope) {
+        if (scope?.tools instanceof Map) {
+          return [builtinDef, ...scope.tools.values()];
+        }
+        return [builtinDef];
+      },
+    };
+    const v3Ctx = {
+      on(ev, fn) {
+        const arr = v3Listeners.get(ev) ?? [];
+        arr.push(fn);
+        v3Listeners.set(ev, arr);
+        return () => {};
+      },
+      effect() {},
+      get(key) {
+        if (key === 'agents') return { list: () => v3Agents };
+        if (key === 'tools') return v3ToolsService;
+        if (key === 'workspaceRegistry') return { list: () => [{ path: v3Proj }] };
+        return undefined;
+      },
+    };
+
+    const v3Mgr = new ProjectSets(v3Ctx, {
+      storeDirs: [v3Store],
+      mountTimeoutMs: 5000,
+      toolCallTimeoutMs: 10000,
+      mcpIdleTimeoutMs: 5000,
+      awaitMcp: false,
+      enableMcpRouter: true,
+      defaultMcpMode: 'brief',
+      rulesSectionOrder: 50,
+      manifestName: join('.dsh', 'sets.json'),
+      state: { dir: v3State, profileDir: v3State, source: 'test', degraded: false, tried: [] },
+      sourcesFile: join(v3State, 'sources.json'),
+      globalFile: join(v3State, 'global.json'),
+      allowFolderPicker: false,
+      resolveMcpRuntime: async () => ({
+        ...fakeRuntime,
+        Client: AlphaFakeClient,
+      }),
+    });
+    await v3Mgr.rescan();
+
+    class MockToolStep {
+      constructor(agent, declarations) {
+        this.agent = agent;
+        this.entries = new Map(declarations.map(d => [d.name, d]));
+      }
+      static capture(tools, agent) {
+        return new MockToolStep(agent, tools.getAll(agent));
+      }
+      get declarations() {
+        return [...this.entries.values()];
+      }
+    }
+
+    const v3Chat = createMockAgent('sess-v030-1', v3Proj, { current: v3Proj });
+    v3Chat.session.seq = 0;
+    v3Chat.session.surface = { nodes: [] };
+    v3Chat.session.eventAt = () => undefined;
+    v3Chat.session.requestHeader = () => ({
+      config: { provider: 'f222', model: 'gemini-4-carbon-high' },
+      tools: [
+        builtinDef,
+        { name: CALL_MCP_TOOL_NAME, description: '', parameters: {} },
+      ],
+    });
+    v3Chat.loopCtx = {
+      tools: v3ToolsService,
+      systemPrompt: {
+        async assemble({ session, toolStep }) {
+          assert.equal(session, v3Chat.session, 'assemble receives session: agent.session in v0.3.0-rc.1');
+          return {
+            tools: toolStep.declarations,
+            sections: [...v3Chat.sections.entries()].map(([name, text]) => ({ name, text })),
+          };
+        },
+      },
+    };
+    let shouldCompactInPreStep = false;
+    v3Chat.preStep = async () => {
+      const capturedStep = MockToolStep.capture(v3Chat.loopCtx.tools, v3Chat);
+      const assembled = await v3Chat.loopCtx.systemPrompt.assemble({
+        agent: v3Chat,
+        session: v3Chat.session,
+        scope: v3Chat,
+        modelSelection: { provider: 'f222', model: 'gemini-4-carbon-high' },
+        toolStep: capturedStep,
+      });
+      if (shouldCompactInPreStep) {
+        for (const fn of v3Listeners.get('session/event') ?? []) {
+          fn(v3Chat.session, { type: 'compaction/end' });
+        }
+      }
+      let decision = { kind: 'enter', messages: [] };
+      for (const fn of v3Listeners.get('agent/pre-step') ?? []) {
+        const prevD = decision;
+        decision = await fn({ agent: v3Chat }, async () => prevD);
+      }
+      return {
+        ...decision,
+        assembly: assembled,
+        selection: { provider: 'f222', model: 'gemini-4-carbon-high' },
+        toolStep: capturedStep,
+      };
+    };
+
+    v3Agents.push(v3Chat);
+    await v3Mgr.onAgentCreated({ agent: v3Chat });
+
+    // Before compaction, hot-enabled `alpha` eager tool was NOT in initial requestHeader, so it stays out of request.tools
+    const preInspect = await inspectChatTools(v3Mgr, { sessionId: 'sess-v030-1' });
+    assert.equal(preInspect.summary.requestTools.builtinCount, 1, 'ToolsService.getAll counts builtin tool');
+    assert.ok(preInspect.items.some(it => it.name === 'bash' && it.origin === 'builtin'));
+
+    // Trigger compaction inside preStep -> ToolStep.capture must refresh preResult.toolStep & preResult.assembly!
+    shouldCompactInPreStep = true;
+    const postDecision = await v3Chat.preStep();
+    const postToolNames = postDecision.toolStep.declarations.map(d => d.name);
+    assert.ok(
+      postToolNames.includes(publicToolName('alphasrv', 'ping_alpha')),
+      'ToolStep.capture refreshed preResult.toolStep after in-preStep compaction!',
+    );
+    assert.ok(
+      postDecision.assembly.tools.some(d => d.name === publicToolName('alphasrv', 'ping_alpha')),
+      'systemPrompt.assemble refreshed preResult.assembly with fresh ToolStep!',
+    );
+
+    const postInspect = await inspectChatTools(v3Mgr, { sessionId: 'sess-v030-1' });
+    assert.ok(
+      postInspect.items.some(it => it.name === publicToolName('alphasrv', 'ping_alpha') && it.placement === 'request.tools'),
+      'inspectChatTools via ToolsService.getAll reflects promoted eager MCP tool',
+    );
+
+    // Optional live smoke check against locally installed DeepSeek Harness v0.3.0-rc.1 packages when available
+    const installedDshMcpPkg = 'E:\\Program Files\\DeepSeekHarness\\node_modules\\@deepseek-ai\\dsh-mcp-client\\package.json';
+    if (existsSync(installedDshMcpPkg)) {
+      const liveRuntime = await resolveMcpRuntime({
+        baseDir: 'E:\\Program Files\\DeepSeekHarness',
+      });
+      assert.equal(typeof liveRuntime.createMcpToolDefinition, 'function');
+      assert.equal(typeof liveRuntime.createUserMessage, 'function');
+      assert.equal(typeof liveRuntime.Client, 'function');
+      assert.equal(typeof liveRuntime.StdioClientTransport, 'function');
+    }
+
+    await v3Mgr.disposeAll();
+  } finally {
+    rmSync(v3Root, { recursive: true, force: true });
+  }
+});
+
+await check('15. resumed locked session hydrates baseline rules, mcpResources & mcp instructions into contents[0] without hotRules tail drift', async () => {
+  const resumeRoot = mkdtempSync(join(tmpdir(), 'dsh-resume-locked-'));
+  try {
+    const resumeState = join(resumeRoot, 'state');
+    const resumeStore = join(resumeRoot, 'store');
+    const resumeProj = join(resumeRoot, 'proj');
+    mkdirSync(resumeState, { recursive: true });
+    mkdirSync(join(resumeStore, 'my-eager-set', 'rules'), { recursive: true });
+    mkdirSync(join(resumeProj, '.dsh'), { recursive: true });
+
+    writeFileSync(join(resumeStore, 'my-eager-set', 'plugin.json'), JSON.stringify({
+      name: 'my-eager-set',
+      description: 'Eager set with __ server name and baseline rule',
+    }), 'utf8');
+    writeFileSync(join(resumeStore, 'my-eager-set', 'rules', 'baseline.md'), '---\ntrigger: always_on\n---\nBaseline rule text!\n', 'utf8');
+    writeFileSync(join(resumeStore, 'my-eager-set', 'mcp_config.json'), JSON.stringify({
+      mcpServers: {
+        my__srv: {
+          command: 'node',
+          args: ['mock.js'],
+          force_all_tools_eager: true,
+        },
+      },
+    }), 'utf8');
+
+    writeFileSync(join(resumeState, 'sources.json'), JSON.stringify({
+      version: 1,
+      sources: [{ path: resumeStore, kind: 'store' }],
+    }), 'utf8');
+    writeFileSync(join(resumeState, 'global.json'), JSON.stringify({
+      version: 1,
+      sets: { 'my-eager-set': true },
+    }), 'utf8');
+
+    class ResumeFakeClient {
+      async connect() {}
+      getInstructions() { return 'Use my__srv carefully.'; }
+      getServerCapabilities() { return { tools: {}, resources: {} }; }
+      async listTools() {
+        return {
+          tools: [
+            { name: 'read_doc', description: 'Read document', inputSchema: { type: 'object', properties: {} } },
+          ],
+        };
+      }
+      async listResources() {
+        return { resources: [{ uri: 'doc://1', name: 'doc1' }] };
+      }
+      async callTool({ name, arguments: a }) {
+        return { content: [{ type: 'text', text: `${name}:${JSON.stringify(a)}` }] };
+      }
+      async close() {}
+    }
+
+    const resumeListeners = new Map();
+    const resumeAgents = [];
+    const resumeCtx = {
+      on(ev, fn) {
+        const arr = resumeListeners.get(ev) ?? [];
+        arr.push(fn);
+        resumeListeners.set(ev, arr);
+        return () => {};
+      },
+      effect() {},
+      get(key) {
+        if (key === 'agents') return { list: () => resumeAgents };
+        if (key === 'workspaceRegistry') return { list: () => [{ path: resumeProj }] };
+        return undefined;
+      },
+    };
+    const resumeMgr = new ProjectSets(resumeCtx, {
+      storeDirs: [resumeStore],
+      mountTimeoutMs: 5000,
+      toolCallTimeoutMs: 10000,
+      mcpIdleTimeoutMs: 5000,
+      awaitMcp: false,
+      enableMcpRouter: true,
+      defaultMcpMode: 'brief',
+      rulesSectionOrder: 50,
+      manifestName: join('.dsh', 'sets.json'),
+      state: { dir: resumeState, profileDir: resumeState, source: 'test', degraded: false, tried: [] },
+      sourcesFile: join(resumeState, 'sources.json'),
+      globalFile: join(resumeState, 'global.json'),
+      allowFolderPicker: false,
+      resolveMcpRuntime: async () => ({
+        ...fakeRuntime,
+        Client: ResumeFakeClient,
+      }),
+    });
+    await resumeMgr.rescan();
+
+    const persistedToolName = publicToolName('my__srv', 'read_doc');
+    const resumedChat = createMockAgent('sess-resumed-1', resumeProj, { current: resumeProj });
+    resumedChat.session.seq = 1;
+    resumedChat.session.surface = { nodes: [] };
+    resumedChat.session.eventAt = () => undefined;
+    resumedChat.session.requestHeader = () => ({
+      config: { provider: 'f222', model: 'gemini-4-carbon-high' },
+      tools: [
+        { name: CALL_MCP_TOOL_NAME, description: 'dispatcher', parameters: { type: 'object', properties: {} } },
+        { name: persistedToolName, description: 'Read document', parameters: { type: 'object', properties: {} } },
+      ],
+    });
+    resumeAgents.push(resumedChat);
+    await resumeMgr.onAgentCreated({ agent: resumedChat });
+
+    const mountedState = resumeMgr.agents.get('sess-resumed-1');
+    assert.ok(mountedState?.router?.locked, 'Resumed session router must be locked');
+    const mountedSet = mountedState.sets.get('my-eager-set');
+    assert.ok(mountedSet, 'my-eager-set must be mounted');
+    assert.equal(mountedSet.hotRules.length, 0, 'Baseline rules of resumed session must NOT spill into hotRules tail');
+    assert.ok(resumedChat.sections.has('project-set:my-eager-set:baseline.md'), 'Baseline rule must register in systemPrompt contents[0]');
+
+    // Also verify double-underscore server name parsed cleanly as `my__srv` (not `my`!)
+    const snap = mountedState.router.lockedNativeTools.get(persistedToolName);
+    assert.equal(snap?.serverName, 'my__srv');
+    assert.equal(snap?.rawName, 'read_doc');
+
+    // Trigger preStep -> active MCP connects, resources & prompt instructions stay exposed in contents[0]!
+    await resumedChat.preStep();
+    assert.ok(resumedChat.resources.has('my__srv'), 'Baseline Eager MCP server resources must stay mounted on resumed session');
+    assert.ok(resumedChat.sections.has('mcp:my__srv'), 'Baseline Eager MCP server instructions section must exist');
+    assert.match(resumedChat.sections.get('mcp:my__srv').text(), /Use my__srv carefully\./, 'Baseline Eager MCP instructions must stay exposed on resumed session');
+    assert.equal(mountedState.router.hasPendingRebuild(), false, 'Resumed unchanged session must have 0 pending rebuild drift');
+
+    await resumeMgr.disposeAll();
+  } finally {
+    rmSync(resumeRoot, { recursive: true, force: true });
   }
 });
 

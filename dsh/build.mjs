@@ -158,7 +158,18 @@ export function build() {
   return buildClient();
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+function isDirectCliInvocation() {
+  if (!process.argv[1]) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  if (path.resolve(process.argv[1]) === path.resolve(selfPath)) return true;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(selfPath);
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectCliInvocation()) {
   const v = syncVendor();
   const bytes = buildClient();
   console.log(

@@ -13,11 +13,12 @@
 
 **Antigravity Skill & Plugin Manager** (также известный как **AI Skill & Plugin Manager**) — графическая панель управления навыками, плагинами, правилами и MCP-серверами для **Antigravity IDE** и **Antigravity 2.0 (Desktop / CLI)**.
 
-Доступен в двух удобных форматах:
-1. **Встроенное расширение для Antigravity IDE:** панель управления прямо в Activity Bar редактора с тумблерами, мягким перезапуском сервера (Soft Apply) и счетчиком в статус-баре.
-2. **Автономное приложение AI Skill & Plugin Manager Desktop:** независимая настольная программа для пользователей десктопного окружения **Antigravity 2.0 (Desktop)**, консоли **Antigravity CLI (`agy`)**, а также будущих универсальных сред Claude Code и Codex. Работает автономно без запущенного редактора, сворачивается в системный трей и позволяет переключать контекст между любыми проектами на лету.
+Доступен в трёх форматах под единым ядром:
+1. **Встроенное расширение для Antigravity IDE (`.vsix`):** панель управления прямо в Activity Bar редактора с тумблерами, мягким перезапуском сервера (Soft Apply) и счетчиком в статус-баре.
+2. **Автономное приложение AI Skill & Plugin Manager Desktop (`.zip`):** независимая настольная программа с боковой панелью переключения сред (**Antigravity 2.0**, **IDE Antigravity**, **DeepSeek Harness** — живой просмотр состояния в Read-Only + установка плагина DSH в 1 клик), поддержкой Antigravity CLI (`agy`) и сворачиванием в системный трей.
+3. **Нативный плагин DeepSeek Harness (`@maximxr/dsh-project-sets`, `.tgz` / npm):** автономный zero-dependency плагин (Cordis) с полноценным общим интерфейсом внутри вкладки DSH, общим пулом `SharedMcpPool`, режимами подачи MCP (`Brief`/`Lazy`/`Eager`), инспектором контекста чата `⚡ Инструменты чата` и защитой префикс-кэша до `/compact` *(см. также [dsh/README.md](dsh/README.md))*.
 
-👉 **[Скачать расширение (.vsix) или Desktop-приложение (.zip)](https://github.com/MaximXR/Antigravity-Plugin-Manager/releases/latest#:~:text=Assets)** • Портативно и без установки • Бесплатно и с открытым исходным кодом
+👉 **[Скачать расширение (.vsix), Desktop (.zip) или плагин DSH (.tgz)](https://github.com/MaximXR/Antigravity-Plugin-Manager/releases/latest#:~:text=Assets)** • Портативно и без установки • Бесплатно и с открытым исходным кодом
 
 ![Панель управления Менеджера плагинов](resources/screenshot-webview-ru.png)
 
@@ -101,13 +102,17 @@ Antigravity штатно поддерживает управление акти�
 Скачайте архив приложения со страницы **[Релизов](https://github.com/MaximXR/Antigravity-Plugin-Manager/releases/latest#:~:text=Assets)**:
 * ⚡ **Портативный архив `.zip` (Мгновенный запуск без установки):** распакуйте в любую удобную папку и запускайте `AI Skill & Plugin Manager Desktop.exe`. Приложение стартует молниеносно, не требует прав администратора и не засоряет реестр Windows.
 
-Приложение сразу готово к работе: оно автоматически определяет активный проект Antigravity 2.0 и сворачивается в системный трей по нажатию крестика.
+Приложение сразу готово к работе: оно автоматически определяет активный проект Antigravity 2.0, позволяет переключаться между **Antigravity 2.0**, **IDE Antigravity** и **DeepSeek Harness** (а при отсутствии плагина в DSH предлагает установку в 1 клик) и сворачивается в системный трей по нажатию крестика.
+
+#### Вариант 3: Плагин для DeepSeek Harness (`@maximxr/dsh-project-sets`)
+* Установите из npm (`@maximxr/dsh-project-sets`), через менеджер плагинов DSH, с помощью архива `.tgz` из **[Релизов](https://github.com/MaximXR/Antigravity-Plugin-Manager/releases/latest#:~:text=Assets)** или в 1 клик из панели среды **DeepSeek Harness** в Desktop-приложении *(подробнее в [dsh/README.md](dsh/README.md))*.
 
 > 💡 **Сборка из исходников:**
 > Склонируйте репозиторий и запустите диспетчер сборки `build.bat` в корне:
 > * `build.bat ide` (или `build-ide.bat`) — собрать расширение для IDE (`dist/*.vsix`)
-> * `build.bat desktop` (или `build-desktop.bat`) — собрать десктопное приложение (`dist/*.exe`, `dist/*.zip` и распакованную папку `dist/win-unpacked/`)
-> * `build.bat all` — собрать оба продукта одновременно
+> * `build.bat desktop` (или `build-desktop.bat`) — собрать десктопное приложение (`dist/*.zip` и распакованную папку `dist-win-unpacked/`)
+> * `build.bat dsh` (или `build-dsh.bat`) — собрать автономный npm-пакет для DeepSeek Harness (`dist/*.tgz`)
+> * `build.bat all` (или `build-all.bat`) — собрать все 3 цели одновременно
 
 ---
 
@@ -129,11 +134,12 @@ Antigravity штатно поддерживает управление акти�
 
 **Antigravity Skill & Plugin Manager** (also known as **AI Skill & Plugin Manager**) is a visual control panel for AI skills, plugins, rules, and MCP servers in **Antigravity IDE** and **Antigravity 2.0 (Desktop / CLI)**.
 
-Available in two convenient form factors:
-1. **Built-in Antigravity IDE Extension:** full control panel in the IDE Activity Bar with 1-click toggles, background Soft Apply, and a live context status bar counter.
-2. **Standalone AI Skill & Plugin Manager Desktop:** independent Electron desktop app for users of **Antigravity 2.0 (Desktop)**, **Antigravity CLI (`agy`)**, and designed as a cross-platform companion for upcoming Claude Code, Codex, and AI coding agents. Runs without VS Code, minimizes to the system tray, and enables seamless project switching on the fly.
+Available in three unified form factors sharing a single core:
+1. **Built-in Antigravity IDE Extension (`.vsix`):** full control panel in the IDE Activity Bar with 1-click toggles, background Soft Apply, and a live context status bar counter.
+2. **Standalone AI Skill & Plugin Manager Desktop (`.zip`):** independent Electron desktop app with a left environment rail (**Antigravity 2.0**, **IDE Antigravity**, **DeepSeek Harness** read-only live view + 1-click plugin installer), Antigravity CLI (`agy`) support, project switching, and system tray integration.
+3. **Native DeepSeek Harness Plugin (`@maximxr/dsh-project-sets`, `.tgz` / npm):** zero-dependency Cordis plugin mounting the unified UI inside DSH, with a shared Host `SharedMcpPool`, cache-stable MCP exposure modes (`Brief`/`Lazy`/`Eager`), per-chat `⚡ Chat Tools` inspector, and prefix KV-cache preservation until `/compact` *(see [dsh/README.md](dsh/README.md))*.
 
-👉 **[Download Extension (.vsix) or Desktop App (.zip)](https://github.com/MaximXR/Antigravity-Plugin-Manager/releases/latest#:~:text=Assets)** • Portable & Zero-Install • Free & Open Source
+👉 **[Download Extension (.vsix), Desktop (.zip) or DSH Plugin (.tgz)](https://github.com/MaximXR/Antigravity-Plugin-Manager/releases/latest#:~:text=Assets)** • Portable & Zero-Install • Free & Open Source
 
 ![Plugin Manager Control Panel](resources/screenshot-webview-en.png)
 
@@ -217,13 +223,17 @@ Plugin and skill directories always remain in their original locations. The mana
 Download the application archive from the **[Releases](https://github.com/MaximXR/Antigravity-Plugin-Manager/releases/latest#:~:text=Assets)** page:
 * ⚡ **Portable `.zip` Archive (Instant Startup, Zero-Install):** Extract to any folder and launch `AI Skill & Plugin Manager Desktop.exe`. It starts immediately, requires no administrator privileges, and leaves zero registry traces.
 
-The app starts immediately, auto-detects your active Antigravity 2.0 project, and minimizes to the system tray upon closing.
+The app starts immediately, auto-detects your active Antigravity 2.0 project, lets you switch across **Antigravity 2.0**, **IDE Antigravity**, and **DeepSeek Harness** (with a 1-click DSH plugin installer), and minimizes to the system tray upon closing.
+
+#### Option 3: DeepSeek Harness Plugin (`@maximxr/dsh-project-sets`)
+* Install `@maximxr/dsh-project-sets` from npm, via DSH Plugin Market, using the `.tgz` tarball from **[Releases](https://github.com/MaximXR/Antigravity-Plugin-Manager/releases/latest#:~:text=Assets)**, or in 1 click from the **DeepSeek Harness** environment tab in Desktop *(see [dsh/README.md](dsh/README.md) for details)*.
 
 > 💡 **Build from Source:**
 > Clone the repository and run the unified `build.bat` script in the project root:
 > * `build.bat ide` (or `build-ide.bat`) — build the IDE extension (`dist/*.vsix`)
-> * `build.bat desktop` (or `build-desktop.bat`) — build the standalone Desktop app (`dist/*.exe`, `dist/*.zip`, and unpacked folder `dist/win-unpacked/`)
-> * `build.bat all` — build both packages sequentially
+> * `build.bat desktop` (or `build-desktop.bat`) — build the standalone Desktop app (`dist/*.zip` and unpacked folder `dist-win-unpacked/`)
+> * `build.bat dsh` (or `build-dsh.bat`) — build the standalone DeepSeek Harness npm package (`dist/*.tgz`)
+> * `build.bat all` (or `build-all.bat`) — build all 3 targets sequentially
 
 ---
 

@@ -24,16 +24,12 @@ const fs = require('fs');
 const os = require('os');
 const { spawn } = require('child_process');
 
-// Monorepo service imports
-function resolveService(name) {
-  try {
-    return require(path.join(__dirname, 'services', name));
-  } catch (_) {
-    return require(path.join(__dirname, '..', 'services', name));
-  }
-}
+// Monorepo & packaged app.asar unified path/service resolver
+const appPaths = require('./appPaths');
+const resolveService = appPaths.requireService;
 
 const fsUtils = resolveService('fsUtils');
+const hostController = resolveService('hostController');
 const dshAdapter = resolveService('dshAdapter');
 const scanners = resolveService('scanners');
 const engineOracle = resolveService('engineOracle');
@@ -42,17 +38,10 @@ const updater = resolveService('updater');
 const vscodeShim = resolveService('vscodeShim');
 const projectsService = require('./services/projects');
 
-let translationsModule;
-try {
-  translationsModule = require('../locales/translations');
-} catch (_) {
-  translationsModule = require('./locales/translations');
-}
-const { translations, getTranslation } = translationsModule;
+const { translations, getTranslation } = appPaths.requireLocales();
 
 // Configuration persistence paths
 const CONFIG_FILE = path.join(os.homedir(), '.gemini', 'antigravity_desktop_config.json');
-const WORKSPACES_FILE = path.join(os.homedir(), '.gemini', 'antigravity_desktop_workspaces.json');
 
 // Global state
 let mainWindow = null;
@@ -74,37 +63,6 @@ let appUpdateState = null;
 let currentProjectId = null;
 let workspaceRoots = [];
 
-/**
- * Load persisted workspace folder roots
- */
-function loadWorkspaceRoots() {
-  try {
-    if (fs.existsSync(WORKSPACES_FILE)) {
-      const content = fs.readFileSync(WORKSPACES_FILE, 'utf8');
-      const parsed = JSON.parse(content);
-      if (Array.isArray(parsed)) {
-        return parsed.filter((p) => typeof p === 'string' && fs.existsSync(p));
-      }
-    }
-  } catch (e) {
-    fsUtils.logDebug(`loadWorkspaceRoots error: ${e.message}`);
-  }
-  return [];
-}
-
-/**
- * Save persisted workspace folder roots
- */
-function saveWorkspaceRoots(roots) {
-  try {
-    const dir = path.dirname(WORKSPACES_FILE);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(WORKSPACES_FILE, JSON.stringify(roots, null, 2), 'utf8');
-  } catch (e) {
-    fsUtils.logDebug(`saveWorkspaceRoots error: ${e.message}`);
-  }
-}
-
 function loadSavedProjectSelection() {
   try {
     if (fs.existsSync(CONFIG_FILE)) {
@@ -120,14 +78,12 @@ function loadSavedProjectSelection() {
 
 function saveSavedProjectSelection(projectId) {
   try {
-    const dir = path.dirname(CONFIG_FILE);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     let existing = {};
     if (fs.existsSync(CONFIG_FILE)) {
       try { existing = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch (_) {}
     }
     existing.lastProjectId = projectId;
-    fs.writeFileSync(CONFIG_FILE, JSON.stringify(existing, null, 2), 'utf8');
+    fsUtils.sharedArtifactCore.writeJsonAtomicSync(CONFIG_FILE, existing);
   } catch (e) {}
 }
 
@@ -152,7 +108,6 @@ function initDesktopWorkspace() {
           projectsService.addCustomFolder(abs);
           currentProjectId = 'custom:' + abs.toLowerCase();
           workspaceRoots = [abs];
-          saveWorkspaceRoots(workspaceRoots);
           saveSavedProjectSelection(currentProjectId);
           return;
         }
@@ -198,26 +153,14 @@ function initDesktopWorkspace() {
   if (activeProj && activeProj.folders && activeProj.folders.length > 0) {
     currentProjectId = activeProj.id;
     workspaceRoots = activeProj.folders.map((f) => f.fsPath);
-    saveWorkspaceRoots(workspaceRoots);
     saveSavedProjectSelection(currentProjectId);
   }
 }
 
 initDesktopWorkspace();
 
-// Helper to resolve webview files (monorepo ../webview first, then ./webview)
-function resolveWebviewPath(filename) {
-  const parentPath = path.join(__dirname, '..', 'webview', filename);
-  if (fs.existsSync(parentPath)) return parentPath;
-  return path.join(__dirname, 'webview', filename);
-}
-
-// Helper to resolve resource files
-function resolveResourcePath(filename) {
-  const parentPath = path.join(__dirname, '..', 'resources', filename);
-  if (fs.existsSync(parentPath)) return parentPath;
-  return path.join(__dirname, 'resources', filename);
-}
+const resolveWebviewPath = appPaths.resolveWebviewPath;
+const resolveResourcePath = appPaths.resolveResourcePath;
 
 // Setup background filesystem watcher on Antigravity projects & DSH Read-Only state
 let projectsWatcher = null;
@@ -254,22 +197,42 @@ function refreshDshWatchers() {
   try {
     const info = dshAdapter.detectDshInstallation();
     const dirsToWatch = new Set();
+    let needsRootDshCreateWatcher = false;
     if (info.profileDir && fs.existsSync(info.profileDir)) dirsToWatch.add(info.profileDir);
     if (info.stateDir && fs.existsSync(info.stateDir)) dirsToWatch.add(info.stateDir);
-    if (workspaceRoots && workspaceRoots[0]) {
+    if (workspaceRoots && workspaceRoots[0] && fs.existsSync(workspaceRoots[0])) {
       const projDshDir = path.join(workspaceRoots[0], '.dsh');
-      if (fs.existsSync(projDshDir)) dirsToWatch.add(projDshDir);
+      if (fs.existsSync(projDshDir)) {
+        dirsToWatch.add(projDshDir);
+      } else {
+        needsRootDshCreateWatcher = true;
+      }
     }
     for (const dir of dirsToWatch) {
       try {
         const watcher = fs.watch(dir, { persistent: false }, (_eventType, filename) => {
           const f = String(filename || '').toLowerCase();
+          if (f === 'project-sets') {
+            refreshDshWatchers();
+          }
           if (!f || f.endsWith('.json') || f === 'project-sets') {
             triggerDshPush();
           }
         });
         watcher.on('error', () => {});
         dshWatchers.push(watcher);
+      } catch (_) {}
+    }
+    if (needsRootDshCreateWatcher) {
+      try {
+        const rootWatcher = fs.watch(workspaceRoots[0], { persistent: false }, (_eventType, filename) => {
+          if (String(filename || '').toLowerCase() === '.dsh') {
+            refreshDshWatchers();
+            triggerDshPush();
+          }
+        });
+        rootWatcher.on('error', () => {});
+        dshWatchers.push(rootWatcher);
       } catch (_) {}
     }
   } catch (_) {}
@@ -302,17 +265,27 @@ vscodeShim._setState({
 /**
  * Load persisted language preference
  */
+function resolveAutoDesktopLocale() {
+  try {
+    const sys = typeof app.getLocale === 'function' ? String(app.getLocale() || '').toLowerCase() : '';
+    if (sys.startsWith('en')) return 'en';
+    if (sys.startsWith('ru')) return 'ru';
+  } catch (_) {}
+  return 'ru';
+}
+
 function loadActiveLanguage() {
   try {
     if (fs.existsSync(CONFIG_FILE)) {
       const content = fs.readFileSync(CONFIG_FILE, 'utf8');
       const parsed = JSON.parse(content);
       if (parsed && parsed.language) {
-        return parsed.language === 'auto' ? 'ru' : parsed.language;
+        if (parsed.language === 'auto') return resolveAutoDesktopLocale();
+        return String(parsed.language).toLowerCase().split('-')[0] || 'ru';
       }
     }
   } catch (e) {}
-  return 'ru';
+  return resolveAutoDesktopLocale();
 }
 
 /**
@@ -320,14 +293,12 @@ function loadActiveLanguage() {
  */
 function saveActiveLanguage(lang) {
   try {
-    const dir = path.dirname(CONFIG_FILE);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     let existing = {};
     if (fs.existsSync(CONFIG_FILE)) {
       try { existing = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch (_) {}
     }
     existing.language = lang;
-    fs.writeFileSync(CONFIG_FILE, JSON.stringify(existing, null, 2), 'utf8');
+    fsUtils.sharedArtifactCore.writeJsonAtomicSync(CONFIG_FILE, existing);
   } catch (e) {}
 }
 
@@ -345,19 +316,17 @@ function loadActiveEnvTarget() {
 
 function saveActiveEnvTarget(target) {
   try {
-    const dir = path.dirname(CONFIG_FILE);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     let existing = {};
     if (fs.existsSync(CONFIG_FILE)) {
       try { existing = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch (_) {}
     }
     existing.envTarget = target;
-    fs.writeFileSync(CONFIG_FILE, JSON.stringify(existing, null, 2), 'utf8');
+    fsUtils.sharedArtifactCore.writeJsonAtomicSync(CONFIG_FILE, existing);
   } catch (_) {}
 }
 
 /**
- * Collect all data across global and workspace scopes
+ * Collect all data across global and workspace scopes via Unified Host Controller
  */
 function collectAllData(roots = workspaceRoots, targetOverride = null) {
   const target = targetOverride || activeEnvTarget || 'desktop';
@@ -379,147 +348,30 @@ function collectAllData(roots = workspaceRoots, targetOverride = null) {
     });
   }
 
-  const activePluginsPath = fsUtils.getActivePluginsPath();
-  const activeSkillsPath = fsUtils.getActiveSkillsPath();
-  const activeWorkflowsPath = fsUtils.getActiveWorkflowsPath();
-
-  const workspaceFolders = (roots || []).map((r) => {
-    let fsPath = typeof r === 'string' ? r : (r.fsPath || (r.uri ? r.uri.fsPath : ''));
-    if (fsPath && !path.isAbsolute(fsPath)) {
-      fsPath = path.resolve(fsPath);
-    }
-    const name = typeof r === 'string' ? (path.basename(fsPath) || fsPath) : (r.name || path.basename(fsPath));
-    return { name, fsPath };
-  }).filter((w) => w.fsPath && w.fsPath !== '.' && w.fsPath !== '..' && fs.existsSync(w.fsPath));
-
-  const validRoots = workspaceFolders.map((w) => w.fsPath).filter(Boolean);
-
-  // 1. Plugins
-  const globalPlugins = scanners.scanPlugins(activePluginsPath, validRoots);
-  const builtinPlugins = scanners.scanBuiltinPlugins(validRoots, target);
-  const seenPluginPaths = new Set([
-    ...globalPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase()),
-    ...builtinPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase())
-  ]);
-  const localPlugins = scanners.scanLocalPlugins(validRoots, seenPluginPaths);
-  localPlugins.sort((a, b) => (a.displayName || a.name).localeCompare(b.displayName || b.name));
-  const plugins = [...globalPlugins, ...localPlugins, ...builtinPlugins];
-
-  // 2. Skills
-  const builtinSkills = scanners.scanBuiltinSkills();
-  const globalSkills = scanners.scanSkills(activeSkillsPath, validRoots);
-  const seenSkillPaths = new Set([
-    ...builtinSkills.map((s) => path.normalize(s.physicalPath).toLowerCase()),
-    ...globalSkills.map((s) => path.normalize(s.physicalPath).toLowerCase())
-  ]);
-  const localSkills = scanners.scanLocalSkills(validRoots, seenSkillPaths);
-  localSkills.sort((a, b) => (a.displayName || a.name).localeCompare(b.displayName || b.name));
-  const pluginSkills = [];
-  plugins.forEach((p) => {
-    if (p.skills && p.skills.length > 0) {
-      p.skills.forEach((s) => {
-        pluginSkills.push({
-          ...s,
-          id: `plugin-${p.id}-${s.id}`,
-          pluginId: p.id,
-          pluginName: p.displayName || p.name,
-          isPlugin: true,
-          isEnabled: p.isEnabled
-        });
-      });
+  return hostController.collectAntigravityData(roots, {
+    target,
+    updatesState: null,
+    extraPayload: {
+      command: 'init',
+      isDesktopHost: true,
+      runtimeTarget: target,
+      antigravityProjects: antigravityProjectsData.projects,
+      customFolders: antigravityProjectsData.customFolders || [],
+      activeProjectId: currentProjectId,
+      storagePath
     }
   });
-  const skills = [...globalSkills, ...localSkills, ...builtinSkills, ...pluginSkills];
-
-  // 3. Workflows
-  const builtinWorkflows = scanners.scanBuiltinWorkflows();
-  const globalWorkflows = scanners.scanWorkflows(activeWorkflowsPath);
-  const localWorkflows = scanners.scanLocalWorkflows(validRoots);
-  localWorkflows.sort((a, b) => (a.displayName || a.name).localeCompare(b.displayName || b.name));
-  const pluginWorkflows = [];
-  plugins.forEach((p) => {
-    if (p.workflows && p.workflows.length > 0) {
-      p.workflows.forEach((w) => {
-        pluginWorkflows.push({
-          ...w,
-          id: `plugin-${p.id}-${w.id}`,
-          pluginId: p.id,
-          pluginName: p.displayName || p.name,
-          isPlugin: true,
-          isEnabled: p.isEnabled
-        });
-      });
-    }
-  });
-  const workflows = [...globalWorkflows, ...localWorkflows, ...builtinWorkflows, ...pluginWorkflows];
-
-  // 4. Rules, MCP servers, hooks
-  const rules = scanners.scanAllRules(validRoots, plugins);
-  const mcpServers = scanners.scanAllMcpServers(validRoots, plugins);
-  const hooks = scanners.scanAllHooks(validRoots, plugins);
-
-  try {
-    engineOracle.applyEngineOracleToData({ plugins, skills, rules, mcpServers }, target);
-  } catch (e) {
-    fsUtils.logDebug(`applyEngineOracleToData ${target} error: ${e.message}`);
-  }
-
-  // 5. Statistics & connected library folders
-  const stats = scanners.getContextStats(plugins, skills, workflows, rules, mcpServers, hooks);
-  const connectedFolders = scanners.getConnectedFolders(validRoots);
-
-  let liveContext = { available: false };
-  try {
-    liveContext = scanners.scanIdeLiveContext(false, validRoots, { plugins, skills, rules, mcpServers });
-  } catch (e) {
-    fsUtils.logDebug(`scanIdeLiveContext ${target} error: ${e.message}`);
-  }
-
-  return {
-    command: 'init',
-    isDesktopHost: true,
-    runtimeTarget: target,
-    plugins,
-    skills,
-    workflows,
-    rules,
-    mcpServers,
-    hooks,
-    stats,
-    connectedFolders,
-    conflicts: [],
-    workspaceFolders,
-    antigravityProjects: antigravityProjectsData.projects,
-    customFolders: antigravityProjectsData.customFolders || [],
-    activeProjectId: currentProjectId,
-    liveContext,
-    storagePath,
-    updatesState: null
-  };
 }
 
 /**
  * Hydrate webview/index.html with localization dictionary, scripts, and styles
  */
 function getHtmlContent(lang = activeLanguage) {
-  const htmlPath = resolveWebviewPath('index.html');
-  const cssPath = resolveWebviewPath('style.css');
-
-  let html = fs.readFileSync(htmlPath, 'utf8');
-  const css = fs.readFileSync(cssPath, 'utf8');
-  const js = fsUtils.getWebviewScript(resolveWebviewPath(''));
-
-  // Universal SSOT hydration
-  html = fsUtils.hydrateWebviewHtml(html, lang, 'auto');
-
-  const dict = translations[lang] || translations['ru'] || translations['en'] || {};
-
-  // Inject styles and scripts with universal bridge adapter
-  const i18nScript = `
-<script>
-window.LANG = ${JSON.stringify(lang)};
-window.I18N = ${JSON.stringify(dict)};
-if (typeof acquireVsCodeApi === 'undefined') {
+  return hostController.composeHydratedWebviewHtml({
+    webviewDir: resolveWebviewPath(''),
+    lang,
+    configLang: activeLanguage,
+    extraBridgeScript: `if (typeof acquireVsCodeApi === 'undefined') {
   window.acquireVsCodeApi = function() {
     return window.desktopApi || {
       postMessage: function(msg) {
@@ -529,14 +381,8 @@ if (typeof acquireVsCodeApi === 'undefined') {
       }
     };
   };
-}
-</script>
-`;
-
-  html = html.replace('<!-- INJECT_STYLE -->', `<style>\n${css}\n</style>`);
-  html = html.replace('<!-- INJECT_SCRIPT -->', `${i18nScript}\n<script>\n${js}\n</script>`);
-
-  return html;
+}`
+  });
 }
 
 /**
@@ -567,8 +413,8 @@ async function openPathInExplorer(targetPath) {
       if (mainWindow) {
         dialog.showMessageBox(mainWindow, {
           type: 'warning',
-          title: activeLang === 'ru' ? 'Папка не найдена' : 'Folder Not Found',
-          message: activeLang === 'ru'
+          title: activeLanguage === 'ru' ? 'Папка не найдена' : 'Folder Not Found',
+          message: activeLanguage === 'ru'
             ? `Папка не существует на диске:\n${targetPath}`
             : `Folder does not exist on disk:\n${targetPath}`
         });
@@ -591,16 +437,14 @@ async function openPathInExplorer(targetPath) {
 async function openFileInDefaultApp(filePath) {
   if (!filePath) return;
   try {
-    if (fs.existsSync(filePath)) {
-      const err = await shell.openPath(filePath);
+    const resolved = path.resolve(String(filePath));
+    if (fs.existsSync(resolved)) {
+      const err = await shell.openPath(resolved);
       if (err) {
-        spawn('cmd.exe', ['/c', 'start', '""', filePath], { detached: true, stdio: 'ignore' });
+        fsUtils.logDebug(`openFile shell.openPath error: ${err}`);
       }
     }
   } catch (e) {
-    try {
-      spawn('cmd.exe', ['/c', 'start', '""', filePath], { detached: true, stdio: 'ignore' });
-    } catch (_) {}
     fsUtils.logDebug(`openFile error: ${e.message}`);
   }
 }
@@ -642,14 +486,18 @@ function createMainWindow() {
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    if (fsUtils.sharedArtifactCore.isSafeHttpUrl(url)) {
+      shell.openExternal(url);
+    }
     return { action: 'deny' };
   });
 
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith('file:') && !url.startsWith('data:')) {
       event.preventDefault();
-      shell.openExternal(url);
+      if (fsUtils.sharedArtifactCore.isSafeHttpUrl(url)) {
+        shell.openExternal(url);
+      }
     }
   });
 
@@ -665,8 +513,12 @@ function createMainWindow() {
       mainWindow.show();
       mainWindow.focus();
     }
-    const data = collectAllData(workspaceRoots);
-    mainWindow.webContents.send('from-backend', data);
+    if (appUpdateState && appUpdateState.hasUpdate) {
+      mainWindow.webContents.send('from-backend', {
+        command: 'appUpdateAvailable',
+        update: appUpdateState
+      });
+    }
   });
 
   mainWindow.on('close', (event) => {
@@ -693,8 +545,9 @@ function buildTrayMenu() {
     menuItems.push({
       label: `✨ ${isRu ? 'Доступно обновление' : 'Update available'}: v${appUpdateState.remoteVersion}`,
       click: () => {
-        if (appUpdateState.downloadUrl || appUpdateState.releaseUrl) {
-          shell.openExternal(appUpdateState.downloadUrl || appUpdateState.releaseUrl);
+        const targetUrl = appUpdateState.downloadUrl || appUpdateState.releaseUrl;
+        if (fsUtils.sharedArtifactCore.isSafeHttpUrl(targetUrl)) {
+          shell.openExternal(targetUrl);
         }
       }
     });
@@ -926,6 +779,7 @@ if (isSmokeTest) {
     app.whenReady().then(async () => {
       createMainWindow();
       createTray();
+      refreshDshWatchers();
 
       setTimeout(() => {
         scheduleDesktopOracleRefresh(false, 200);
@@ -953,7 +807,7 @@ app.on('window-all-closed', () => {
 let desktopOracleTimer = null;
 
 function scheduleDesktopOracleRefresh(force = false, delayMs = 600) {
-  if (isSmokeTest) return;
+  if (isSmokeTest || activeEnvTarget === 'dsh') return;
   if (desktopOracleTimer) {
     clearTimeout(desktopOracleTimer);
     desktopOracleTimer = null;
@@ -963,15 +817,10 @@ function scheduleDesktopOracleRefresh(force = false, delayMs = 600) {
   }
   desktopOracleTimer = setTimeout(async () => {
     desktopOracleTimer = null;
+    if (activeEnvTarget === 'dsh') return;
     try {
-      const gPlugins = scanners.scanPlugins(fsUtils.getActivePluginsPath(), workspaceRoots);
-      const bPlugins = scanners.scanBuiltinPlugins(workspaceRoots, 'desktop');
-      const seen = new Set([
-        ...gPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase()),
-        ...bPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase())
-      ]);
-      const lPlugins = scanners.scanLocalPlugins(workspaceRoots, seen);
-      const res = await engineOracle.refreshEngineOracleAsync([...gPlugins, ...lPlugins, ...bPlugins], { force });
+      const targetKey = activeEnvTarget === 'ide' ? 'ide' : 'desktop';
+      const res = await hostController.refreshAntigravityOracleAsync(workspaceRoots, targetKey, { force });
       if (res && res.updated && mainWindow && !mainWindow.isDestroyed()) {
         const freshData = collectAllData(workspaceRoots);
         mainWindow.webContents.send('from-backend', freshData);
@@ -994,7 +843,7 @@ ipcMain.on('to-backend', async (event, message) => {
     'toggleSkillGlobal', 'toggleSkillProject', 'toggleHook', 'toggleMcpServer',
     'createItem', 'deleteItem', 'deleteHook', 'deleteMcpServer',
     'executeMove', 'moveItem', 'connectFolder', 'disconnectFolder',
-    'replaceConnectedFolder', 'savePluginMetadata', 'editPluginMetadata',
+    'replaceConnectedFolder', 'savePluginMetadata',
     'updatePlugin', 'softApplyIde', 'switchAntigravityProject'
   ]);
   if (mutatingCommands.has(cmd)) {
@@ -1004,23 +853,23 @@ ipcMain.on('to-backend', async (event, message) => {
 
   try {
     switch (cmd) {
-      case 'clientError': {
-        fsUtils.logDebug(`[CLIENT ERROR] ${message.error || ''} at ${message.source || ''}:${message.lineno || ''}`);
-        break;
-      }
-
       case 'init':
       case 'ready':
       case 'refresh': {
         const data = collectAllData(workspaceRoots);
         event.sender.send('from-backend', data);
+        if (appUpdateState && appUpdateState.hasUpdate) {
+          event.sender.send('from-backend', {
+            command: 'appUpdateAvailable',
+            update: appUpdateState
+          });
+        }
         scheduleDesktopOracleRefresh(cmd === 'refresh', cmd === 'refresh' ? 100 : 500);
         break;
       }
 
       case 'refreshAntigravityProjects': {
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
+        event.sender.send('from-backend', collectAllData(workspaceRoots));
         break;
       }
 
@@ -1032,16 +881,17 @@ ipcMain.on('to-backend', async (event, message) => {
           fsUtils.setRuntimeTarget(activeEnvTarget);
           refreshDshWatchers();
         }
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
+        event.sender.send('from-backend', collectAllData(workspaceRoots));
+        if (activeEnvTarget !== 'dsh') {
+          scheduleDesktopOracleRefresh(false, 200);
+        }
         break;
       }
 
       case 'installDshPlugin': {
         const installRes = dshAdapter.installDshPluginToProfile();
         refreshDshWatchers();
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
+        event.sender.send('from-backend', collectAllData(workspaceRoots));
         event.sender.send('from-backend', {
           command: 'dshPluginInstalled',
           profileDir: installRes.profileDir
@@ -1055,20 +905,14 @@ ipcMain.on('to-backend', async (event, message) => {
         break;
       }
 
-      case 'updateSkillMarks': {
-        if (activeEnvTarget === 'dsh') break;
-        await actions.updateSkillFileMarks(message.physicalPath, message.patch || {}, activeLanguage);
-        await fsUtils.triggerIdeScannerFlush(workspaceRoots);
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
       case 'changeLanguage': {
         if (message.language) {
-          activeLanguage = message.language === 'auto' ? 'ru' : message.language;
-          saveActiveLanguage(activeLanguage);
+          activeLanguage = message.language === 'auto'
+            ? resolveAutoDesktopLocale()
+            : (String(message.language).toLowerCase().split('-')[0] || 'ru');
+          saveActiveLanguage(message.language === 'auto' ? 'auto' : activeLanguage);
           vscodeShim._setState({ activeLanguage });
+          updateTrayMenu();
           if (mainWindow && !mainWindow.isDestroyed()) {
             loadHydratedHtml(mainWindow, activeLanguage);
           }
@@ -1079,49 +923,38 @@ ipcMain.on('to-backend', async (event, message) => {
       case 'switchAntigravityProject': {
         const pId = message.projectId;
         if (!pId || pId === '__none__' || pId === '') {
-          // Deselect project: return to clean global context
           currentProjectId = null;
           workspaceRoots = [];
-          saveWorkspaceRoots([]);
           saveSavedProjectSelection(null);
           vscodeShim._setState({ workspaceFolders: [] });
         } else if (pId.startsWith('custom:')) {
-          // Custom user folder
           const targetPath = pId.replace('custom:', '').trim();
           if (targetPath && targetPath !== '.' && targetPath !== '..' && path.isAbsolute(targetPath) && fs.existsSync(targetPath)) {
             const abs = path.resolve(targetPath);
             currentProjectId = 'custom:' + abs.toLowerCase();
             workspaceRoots = [abs];
-            saveWorkspaceRoots(workspaceRoots);
             saveSavedProjectSelection(currentProjectId);
             vscodeShim._setState({ workspaceFolders: workspaceRoots });
           } else {
-            // Stale or invalid custom folder: purge and reset to global
             projectsService.removeCustomFolder(targetPath);
             currentProjectId = null;
             workspaceRoots = [];
-            saveWorkspaceRoots([]);
             saveSavedProjectSelection(null);
             vscodeShim._setState({ workspaceFolders: [] });
           }
         } else {
-          // Standard Antigravity project
           currentProjectId = pId;
           projectsService.setAntigravityActiveProject(currentProjectId);
           const pData = projectsService.getAntigravityProjects();
           const targetProj = pData.projects.find((p) => p.id === currentProjectId);
-          if (targetProj && targetProj.folders && targetProj.folders.length > 0) {
-            workspaceRoots = targetProj.folders.map((f) => f.fsPath);
-          } else {
-            workspaceRoots = [];
-          }
-          saveWorkspaceRoots(workspaceRoots);
+          workspaceRoots = (targetProj && targetProj.folders && targetProj.folders.length > 0)
+            ? targetProj.folders.map((f) => f.fsPath)
+            : [];
           saveSavedProjectSelection(currentProjectId);
           vscodeShim._setState({ workspaceFolders: workspaceRoots });
         }
         refreshDshWatchers();
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
+        event.sender.send('from-backend', collectAllData(workspaceRoots));
         break;
       }
 
@@ -1132,282 +965,16 @@ ipcMain.on('to-backend', async (event, message) => {
             title: activeLanguage === 'ru' ? 'Выберите пользовательскую рабочую папку' : 'Select Custom Workspace Folder'
           });
           if (!res.canceled && res.filePaths && res.filePaths[0]) {
-            const selectedFolder = res.filePaths[0];
+            const selectedFolder = path.resolve(res.filePaths[0]);
             projectsService.addCustomFolder(selectedFolder);
-            currentProjectId = 'custom:' + path.normalize(selectedFolder).toLowerCase();
+            currentProjectId = 'custom:' + selectedFolder.toLowerCase();
             workspaceRoots = [selectedFolder];
-            saveWorkspaceRoots(workspaceRoots);
             saveSavedProjectSelection(currentProjectId);
             vscodeShim._setState({ workspaceFolders: workspaceRoots });
+            refreshDshWatchers();
           }
         }
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'removeCustomWorkspaceFolder': {
-        if (message.folderPath) {
-          projectsService.removeCustomFolder(message.folderPath);
-          const targetId = 'custom:' + path.normalize(message.folderPath).toLowerCase();
-          if (currentProjectId === targetId) {
-            currentProjectId = null;
-            workspaceRoots = [];
-            saveWorkspaceRoots([]);
-            saveSavedProjectSelection(null);
-            vscodeShim._setState({ workspaceFolders: [] });
-          }
-        }
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'togglePluginGlobal': {
-        if (activeEnvTarget === 'dsh') break;
-        await actions.toggleItem(
-          null,
-          null,
-          message.id,
-          message.enable,
-          activeLanguage,
-          'plugin',
-          message.physicalPath
-        );
-        await fsUtils.triggerIdeScannerFlush(workspaceRoots);
-        event.sender.send('from-backend', {
-          command: 'syncStatus',
-          state: 'synced',
-          etaMs: 0,
-          skillsCount: 0
-        });
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'togglePluginProject': {
-        if (activeEnvTarget === 'dsh') break;
-        let targetRoots = [];
-        if (message.targetMode === 'all') {
-          targetRoots = workspaceRoots;
-        } else if (message.targetMode === 'specific' && message.workspaceRoot) {
-          targetRoots = [message.workspaceRoot];
-        } else {
-          targetRoots = message.workspaceRoot ? [message.workspaceRoot] : (workspaceRoots.length > 0 ? [workspaceRoots[0]] : []);
-        }
-
-        if (targetRoots.length > 0) {
-          await actions.togglePluginProject(
-            targetRoots,
-            message.pluginPath || message.physicalPath,
-            message.id || message.pluginId,
-            message.action !== undefined ? message.action : message.enable,
-            activeLanguage
-          );
-          await fsUtils.triggerIdeScannerFlush(workspaceRoots);
-        }
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'toggleSkillGlobal': {
-        if (activeEnvTarget === 'dsh') break;
-        await actions.toggleSkillGlobal(
-          message.id,
-          message.enable,
-          activeLanguage,
-          message.altName,
-          message.physicalPath
-        );
-        await fsUtils.triggerIdeScannerFlush(workspaceRoots);
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'toggleSkillProject': {
-        if (activeEnvTarget === 'dsh') break;
-        let targetRoots = [];
-        if (message.targetMode === 'all') {
-          targetRoots = workspaceRoots;
-        } else if (message.targetMode === 'specific' && message.workspaceRoot) {
-          targetRoots = [message.workspaceRoot];
-        } else {
-          targetRoots = message.workspaceRoot ? [message.workspaceRoot] : (workspaceRoots.length > 0 ? [workspaceRoots[0]] : []);
-        }
-
-        if (targetRoots.length > 0) {
-          await actions.toggleSkillProject(
-            targetRoots,
-            message.physicalPath || message.skillPath,
-            message.id || message.skillName,
-            message.action !== undefined ? message.action : message.enable,
-            activeLanguage
-          );
-          await fsUtils.triggerIdeScannerFlush(workspaceRoots);
-        }
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'toggle': {
-        if (activeEnvTarget === 'dsh') break;
-        if (message.category === 'skill') {
-          await actions.toggleSkillGlobal(
-            message.id,
-            message.enable,
-            activeLanguage,
-            message.altName,
-            message.physicalPath
-          );
-        } else if (message.category === 'workflow') {
-          await actions.toggleItem(
-            fsUtils.getActiveWorkflowsPath(),
-            path.join(fsUtils.getDefaultStoragePath(), 'workflows'),
-            message.id,
-            message.enable,
-            activeLanguage,
-            'workflow'
-          );
-        } else {
-          await actions.toggleItem(
-            null,
-            null,
-            message.id,
-            message.enable,
-            activeLanguage,
-            'plugin',
-            message.physicalPath
-          );
-        }
-        await fsUtils.triggerIdeScannerFlush(workspaceRoots);
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'toggleMcpServer': {
-        if (activeEnvTarget === 'dsh') break;
-        const isEnabled = message.enable !== undefined ? message.enable : message.enabled;
-        await actions.toggleMcpServer(message.physicalPath, message.serverName, isEnabled, activeLanguage);
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'deleteMcpServer': {
-        if (activeEnvTarget === 'dsh') break;
-        await actions.deleteMcpServer(message.physicalPath, message.serverName, activeLanguage);
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'moveMcp':
-      case 'moveMcpServer': {
-        if (activeEnvTarget === 'dsh') break;
-        await actions.moveMcpServer(message.serverName, message.physicalPath, message.targetPath, activeLanguage);
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'toggleHook': {
-        if (activeEnvTarget === 'dsh') break;
-        const isEnabled = message.enable !== undefined ? message.enable : message.enabled;
-        await actions.toggleHook(message.physicalPath, message.hookName, isEnabled, activeLanguage);
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'deleteHook': {
-        if (activeEnvTarget === 'dsh') break;
-        await actions.deleteHook(message.physicalPath, message.hookName, activeLanguage);
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'moveHook': {
-        if (activeEnvTarget === 'dsh') break;
-        await actions.moveHook(message.hookName, message.physicalPath, message.targetPath, activeLanguage);
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'connectFolder':
-      case 'addCustomFolder': {
-        if (activeEnvTarget === 'dsh') break;
-        let folderPath = message.folderPath;
-        const configType = message.type || 'plugins';
-        const isWorkspace = message.scope === 'workspace' || !!message.workspaceRoot;
-
-        if (!folderPath && mainWindow) {
-          const res = await dialog.showOpenDialog(mainWindow, {
-            properties: ['openDirectory'],
-            title: configType === 'plugins' ? 'Connect Plugins Folder' : 'Connect Skills Folder'
-          });
-          if (!res.canceled && res.filePaths && res.filePaths[0]) {
-            folderPath = res.filePaths[0];
-          }
-        }
-
-        if (folderPath && fs.existsSync(folderPath)) {
-          let targetRoots = [];
-          if (isWorkspace) {
-            if (message.targetMode === 'all') {
-              targetRoots = workspaceRoots;
-            } else if (message.workspaceRoot) {
-              targetRoots = [message.workspaceRoot];
-            } else {
-              targetRoots = workspaceRoots.length > 0 ? [workspaceRoots[0]] : [];
-            }
-            for (const root of targetRoots) {
-              const targetConfig = configType === 'skills'
-                ? fsUtils.getWorkspaceSkillConfigPath(root)
-                : fsUtils.getWorkspacePluginConfigPath(root);
-              fsUtils.addEntryToJsonConfig(targetConfig, folderPath);
-            }
-          } else {
-            const targetConfig = configType === 'skills'
-              ? fsUtils.getGlobalSkillsJsonPath()
-              : fsUtils.getGlobalPluginsJsonPath();
-            fsUtils.addEntryToJsonConfig(targetConfig, folderPath);
-          }
-          await fsUtils.triggerIdeScannerFlush(workspaceRoots);
-        }
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'disconnectFolder': {
-        if (activeEnvTarget === 'dsh') break;
-        const configuredPath = message.configuredPath || message.folderPath || message.path || '';
-        let sourceFile = message.sourceFile;
-        if (!sourceFile) {
-          const isPlugins = message.type === 'plugins' || message.type === 'plugin';
-          if (message.workspaceRoot) {
-            sourceFile = isPlugins
-              ? fsUtils.getWorkspacePluginConfigPath(message.workspaceRoot)
-              : fsUtils.getWorkspaceSkillConfigPath(message.workspaceRoot);
-          } else {
-            sourceFile = isPlugins
-              ? fsUtils.getGlobalPluginsJsonPath()
-              : fsUtils.getGlobalSkillsJsonPath();
-          }
-        }
-        if (sourceFile && configuredPath) {
-          fsUtils.removeEntryFromJsonConfig(sourceFile, configuredPath);
-          await fsUtils.triggerIdeScannerFlush(workspaceRoots);
-        }
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
+        event.sender.send('from-backend', collectAllData(workspaceRoots));
         break;
       }
 
@@ -1423,283 +990,12 @@ ipcMain.on('to-backend', async (event, message) => {
           if (currentNorm === normToRemove) {
             currentProjectId = null;
             workspaceRoots = [];
-            saveWorkspaceRoots([]);
             saveSavedProjectSelection(null);
             vscodeShim._setState({ workspaceFolders: [] });
           }
+          refreshDshWatchers();
         }
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'replaceConnectedFolder': {
-        if (activeEnvTarget === 'dsh') break;
-        const { sourceFile, oldPath, workspaceRoot } = message;
-        if (sourceFile && oldPath && mainWindow) {
-          const res = await dialog.showOpenDialog(mainWindow, {
-            properties: ['openDirectory'],
-            title: activeLang === 'ru' ? 'Выберите новую папку для замены' : 'Select replacement folder'
-          });
-          if (!res.canceled && res.filePaths && res.filePaths[0]) {
-            const newFolder = res.filePaths[0];
-            fsUtils.replaceEntryInJsonConfig(sourceFile, oldPath, newFolder, workspaceRoot);
-            await fsUtils.triggerIdeScannerFlush(workspaceRoots);
-          }
-        }
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'selectWorkspace': {
-        if (mainWindow) {
-          const res = await dialog.showOpenDialog(mainWindow, {
-            properties: ['openDirectory'],
-            title: 'Select Project Workspace Folder'
-          });
-          if (!res.canceled && res.filePaths && res.filePaths[0]) {
-            const selectedPath = res.filePaths[0];
-            if (!workspaceRoots.includes(selectedPath)) {
-              workspaceRoots.push(selectedPath);
-              saveWorkspaceRoots(workspaceRoots);
-              vscodeShim._setState({ workspaceFolders: workspaceRoots });
-            }
-          }
-        }
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'createItem': {
-        if (activeEnvTarget === 'dsh') break;
-        await actions.createItem({
-          ...message,
-          activePluginsPath: fsUtils.getActivePluginsPath(),
-          activeSkillsPath: fsUtils.getActiveSkillsPath(),
-          activeWorkflowsPath: fsUtils.getActiveWorkflowsPath()
-        }, activeLanguage);
-        await fsUtils.triggerIdeScannerFlush(workspaceRoots);
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'deleteItem': {
-        if (activeEnvTarget === 'dsh') break;
-        await actions.deleteItem(
-          message.category,
-          message.id,
-          message.displayName || message.id,
-          message.physicalPath,
-          activeLanguage,
-          fsUtils.getActiveSkillsPath()
-        );
-        await fsUtils.triggerIdeScannerFlush(workspaceRoots);
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'requestMove':
-      case 'requestMoveTargets': {
-        if (activeEnvTarget === 'dsh') break;
-        fsUtils.logDebug(`[MOVE] requestMove: ${message.itemId || ''} (${message.category || ''}) path=${message.physicalPath || ''}`);
-        if (message.targetDir && message.physicalPath) {
-          // Direct execution if targetDir is already specified
-          const moveRes = await actions.moveItem(message.physicalPath, message.targetDir, {
-            lang: activeLanguage,
-            overwrite: !!message.overwrite,
-            category: message.category,
-            itemId: message.itemId,
-            enableInWorkspaceRoot: message.enableInWorkspaceRoot
-          });
-          if (!moveRes.success) {
-            if (moveRes.conflict) {
-              event.sender.send('from-backend', {
-                command: 'moveConflict',
-                conflict: true,
-                message: moveRes.message,
-                filename: moveRes.filename,
-                targetPath: moveRes.targetPath
-              });
-              return;
-            }
-            event.sender.send('from-backend', {
-              command: 'error',
-              message: moveRes.message || 'Protected resource cannot be moved'
-            });
-          } else {
-            await fsUtils.triggerIdeScannerFlush(workspaceRoots);
-            event.sender.send('from-backend', {
-              command: 'moveComplete',
-              filename: moveRes.filename
-            });
-          }
-          const data = collectAllData(workspaceRoots);
-          event.sender.send('from-backend', data);
-        } else {
-          // Calculate destinations and open universal move modal
-          const targetRes = fsUtils.getMoveDestinations(message, workspaceRoots, activeLanguage);
-          fsUtils.logDebug(`[MOVE] getMoveDestinations: ${targetRes.destinations.length} destinations found`);
-          if (!targetRes.success && targetRes.isProtected) {
-            event.sender.send('from-backend', {
-              command: 'error',
-              message: targetRes.message
-            });
-            return;
-          }
-          event.sender.send('from-backend', {
-            command: 'moveTargetsResponse',
-            data: targetRes
-          });
-        }
-        break;
-      }
-
-      case 'chooseCustomMoveFolder': {
-        try {
-          const result = await dialog.showOpenDialog(mainWindow, {
-            title: activeLanguage === 'ru' ? 'Выберите папку назначения' : 'Select Destination Folder',
-            properties: ['openDirectory', 'createDirectory']
-          });
-          if (!result.canceled && result.filePaths && result.filePaths.length > 0) {
-            event.sender.send('from-backend', {
-              command: 'customMoveFolderChosen',
-              folderPath: result.filePaths[0]
-            });
-          }
-        } catch (e) {
-          fsUtils.logDebug(`Error opening move folder dialog: ${e.message}`);
-        }
-        break;
-      }
-
-      case 'executeMove':
-      case 'moveItem': {
-        if (activeEnvTarget === 'dsh') break;
-        fsUtils.logDebug(`[MOVE] executeMove: ${message.physicalPath} -> ${message.targetDir} (overwrite=${!!message.overwrite})`);
-        if (message.targetDir && message.physicalPath) {
-          const moveRes = await actions.moveItem(message.physicalPath, message.targetDir, {
-            lang: activeLanguage,
-            overwrite: !!message.overwrite,
-            category: message.category,
-            itemId: message.itemId,
-            enableInWorkspaceRoot: message.enableInWorkspaceRoot
-          });
-          if (!moveRes.success) {
-            if (moveRes.conflict) {
-              event.sender.send('from-backend', {
-                command: 'moveConflict',
-                conflict: true,
-                message: moveRes.message,
-                filename: moveRes.filename,
-                targetPath: moveRes.targetPath
-              });
-              return;
-            }
-            event.sender.send('from-backend', {
-              command: 'error',
-              message: moveRes.message || 'Failed to move resource'
-            });
-          } else {
-            await fsUtils.triggerIdeScannerFlush(workspaceRoots);
-            event.sender.send('from-backend', {
-              command: 'moveComplete',
-              filename: moveRes.filename
-            });
-          }
-        }
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'savePluginMetadata': {
-        if (activeEnvTarget === 'dsh') break;
-        const pluginDir = message.physicalPath || (message.id ? path.join(fsUtils.getActivePluginsPath(), message.id) : '');
-        if (pluginDir) {
-          await actions.savePluginMetadata(pluginDir, message.metadata || {}, activeLanguage);
-          await fsUtils.triggerIdeScannerFlush(workspaceRoots);
-        }
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'editPluginMetadata': {
-        if (activeEnvTarget === 'dsh') break;
-        const val = message.value !== undefined ? message.value : message.currentValue;
-        fsUtils.writePluginMetaField(message.physicalPath || message.id, message.field, val);
-        await fsUtils.triggerIdeScannerFlush(workspaceRoots);
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'resolveConflict': {
-        await actions.resolveConflict(message, activeLanguage);
-        await fsUtils.triggerIdeScannerFlush(workspaceRoots);
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'softApplyIde': {
-        fsUtils.ensureDefaultPluginsFolderInGlobalConfig();
-        fsUtils.cleanupOrphanedExcludesInJsonConfig(fsUtils.getGlobalPluginsJsonPath());
-        fsUtils.cleanupOrphanedExcludesInJsonConfig(fsUtils.getGlobalSkillsJsonPath());
-        fsUtils.touchAntigravityConfigs(workspaceRoots);
-        event.sender.send('from-backend', { command: 'syncStatus', state: 'synced', etaMs: 0, skillsCount: 0 });
-        const data = collectAllData(workspaceRoots);
-        event.sender.send('from-backend', data);
-        break;
-      }
-
-      case 'getIdeLiveContext': {
-        const liveCtx = scanners.scanIdeLiveContext(true, workspaceRoots);
-        event.sender.send('from-backend', { command: 'liveContextData', data: liveCtx });
-        if (!isSmokeTest) {
-          const gPlugins = scanners.scanPlugins(fsUtils.getActivePluginsPath(), workspaceRoots);
-          const bPlugins = scanners.scanBuiltinPlugins(workspaceRoots, 'desktop');
-          const seen = new Set([
-            ...gPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase()),
-            ...bPlugins.map((p) => path.normalize(p.physicalPath).toLowerCase())
-          ]);
-          const lPlugins = scanners.scanLocalPlugins(workspaceRoots, seen);
-          engineOracle.refreshEngineOracleAsync([...gPlugins, ...lPlugins, ...bPlugins], { force: true }).then((res) => {
-            if (res && mainWindow && !mainWindow.isDestroyed()) {
-              const refreshedData = collectAllData(workspaceRoots);
-              mainWindow.webContents.send('from-backend', refreshedData);
-              const refreshedCtx = scanners.scanIdeLiveContext(true, workspaceRoots, refreshedData);
-              mainWindow.webContents.send('from-backend', { command: 'liveContextData', data: refreshedCtx });
-            }
-          }).catch(() => {});
-        }
-        break;
-      }
-
-      case 'checkUpdates': {
-        const data = collectAllData(workspaceRoots);
-        try {
-          // Check plugin updates and desktop app updates concurrently
-          const [updates] = await Promise.all([
-            updater.checkAllUpdates((data.plugins || []).filter((p) => !p.isBuiltin), activeLanguage),
-            checkForDesktopAppUpdates(false)
-          ]);
-          event.sender.send('from-backend', {
-            command: 'updatesChecked',
-            results: updates,
-            hasUpdates: updates.filter((u) => u.hasUpdate).length > 0
-          });
-        } catch (e) {
-          event.sender.send('from-backend', {
-            command: 'updateStatus',
-            message: `Update check failed: ${e.message}`,
-            level: 'error'
-          });
-        }
+        event.sender.send('from-backend', collectAllData(workspaceRoots));
         break;
       }
 
@@ -1714,209 +1010,53 @@ ipcMain.on('to-backend', async (event, message) => {
         break;
       }
 
-      case 'openExternalUrl': {
-        if (message.url) {
-          shell.openExternal(message.url);
-        }
-        break;
-      }
-
-      case 'updatePlugin': {
-        try {
-          event.sender.send('from-backend', {
-            command: 'updateProgress',
-            pluginId: message.pluginId,
-            stage: 'start',
-            status: 'running',
-            detail: 'Starting update...'
-          });
-
-          const result = await updater.updatePlugin(message.pluginId, message.physicalPath, (progress) => {
-            event.sender.send('from-backend', {
-              command: 'updateProgress',
-              pluginId: message.pluginId,
-              ...progress
-            });
-          });
-
-          event.sender.send('from-backend', {
-            command: 'updateProgress',
-            pluginId: message.pluginId,
-            stage: 'complete',
-            status: result.success ? 'success' : 'error',
-            detail: result.message
-          });
-
-          await fsUtils.triggerIdeScannerFlush(workspaceRoots);
-          const data = collectAllData(workspaceRoots);
-          event.sender.send('from-backend', data);
-        } catch (e) {
-          event.sender.send('from-backend', {
-            command: 'updateProgress',
-            pluginId: message.pluginId,
-            stage: 'error',
-            status: 'error',
-            detail: e.message
-          });
-        }
-        break;
-      }
-
-      case 'openItemFolder': {
-        let p = message.physicalPath;
-        if (!p && message.id && message.type === 'plugin') {
-          p = path.join(fsUtils.getActivePluginsPath(), message.id);
-        }
-        if (p) await openPathInExplorer(p);
-        break;
-      }
-
-      case 'openFolder': {
-        const folder = message.folderPath || message.path;
-        if (folder) await openPathInExplorer(folder);
-        break;
-      }
-
-      case 'openFile':
-      case 'openFileInEditor': {
-        let targetPath = message.physicalPath || message.filePath || message.file;
-        if (!targetPath && message.id) {
-          if (message.category === 'workflow') {
-            const activeWf = path.join(fsUtils.getActiveWorkflowsPath(), message.id.endsWith('.md') ? message.id : `${message.id}.md`);
-            if (fs.existsSync(activeWf)) targetPath = activeWf;
-          } else if (message.category === 'skill') {
-            const activeSk = path.join(fsUtils.getActiveSkillsPath(), message.id, 'SKILL.md');
-            if (fs.existsSync(activeSk)) targetPath = activeSk;
-          }
-        }
-
-        if (targetPath && fs.existsSync(targetPath)) {
-          if (fs.statSync(targetPath).isDirectory()) {
-            const skillMd = path.join(targetPath, 'SKILL.md');
-            const pluginJson = path.join(targetPath, 'plugin.json');
-            if (fs.existsSync(skillMd)) {
-              targetPath = skillMd;
-            } else if (fs.existsSync(pluginJson)) {
-              targetPath = pluginJson;
+      default: {
+        await hostController.dispatchCommonWebviewCommand(message, {
+          target: activeEnvTarget === 'dsh' ? 'dsh' : (activeEnvTarget === 'ide' ? 'ide' : 'desktop'),
+          readOnly: activeEnvTarget === 'dsh',
+          lang: activeLanguage,
+          workspaceRoots,
+          emitStartingProgress: true,
+          skipAsyncOracle: isSmokeTest || activeEnvTarget === 'dsh',
+          sendEvent: (ev) => event.sender.send('from-backend', ev),
+          refreshState: async ({ skipFlush = false, emitBeforeInit = null, emitSyncedBeforeInit = false, deferInitToCaller = false } = {}) => {
+            if (!skipFlush && activeEnvTarget !== 'dsh') {
+              await fsUtils.triggerIdeScannerFlush(workspaceRoots);
             }
-          }
-          await openFileInDefaultApp(targetPath);
-        } else if (targetPath) {
-          await openFileInDefaultApp(targetPath);
-        }
+            if (emitSyncedBeforeInit) {
+              event.sender.send('from-backend', { command: 'syncStatus', state: 'synced', etaMs: 0, skillsCount: 0 });
+            }
+            if (emitBeforeInit) {
+              event.sender.send('from-backend', emitBeforeInit);
+            }
+            if (!deferInitToCaller) {
+              event.sender.send('from-backend', collectAllData(workspaceRoots));
+            }
+          },
+          collectPluginsForUpdates: () => (collectAllData(workspaceRoots).plugins || []).filter((p) => !p.isBuiltin),
+          afterCheckUpdates: () => checkForDesktopAppUpdates(false),
+          onAsyncOracleRefreshed: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              const refreshedData = collectAllData(workspaceRoots);
+              mainWindow.webContents.send('from-backend', refreshedData);
+              mainWindow.webContents.send('from-backend', {
+                command: 'liveContextData',
+                data: scanners.scanIdeLiveContext(true, workspaceRoots, refreshedData)
+              });
+            }
+          },
+          pickFolder: async ({ title, purpose }) => {
+            if (!mainWindow) return null;
+            const properties = purpose === 'move' ? ['openDirectory', 'createDirectory'] : ['openDirectory'];
+            const res = await dialog.showOpenDialog(mainWindow, { title, properties });
+            return (!res.canceled && res.filePaths && res.filePaths[0]) ? res.filePaths[0] : null;
+          },
+          openFolder: (dirPath) => openPathInExplorer(dirPath),
+          openFile: (filePath) => openFileInDefaultApp(filePath),
+          openExternalUrl: (url) => shell.openExternal(url)
+        });
         break;
       }
-
-      case 'openActive':
-      case 'openActiveFolder':
-      case 'openActivePluginsFolder': {
-        if (activeEnvTarget === 'dsh') {
-          const dshPaths = dshAdapter.resolveDshStatePaths();
-          const targetDir = fs.existsSync(dshPaths.stateDir) ? dshPaths.stateDir : dshPaths.profileDir;
-          await openPathInExplorer(targetDir);
-          break;
-        }
-        const p = fsUtils.getActivePluginsPath();
-        if (!fs.existsSync(p)) fs.mkdirSync(p, { recursive: true });
-        await openPathInExplorer(p);
-        break;
-      }
-
-      case 'openActiveSkills':
-      case 'openActiveSkillsFolder': {
-        if (activeEnvTarget === 'dsh') {
-          const dshPaths = dshAdapter.resolveDshStatePaths();
-          const targetDir = fs.existsSync(dshPaths.stateDir) ? dshPaths.stateDir : dshPaths.profileDir;
-          await openPathInExplorer(targetDir);
-          break;
-        }
-        const p = fsUtils.getActiveSkillsPath();
-        if (!fs.existsSync(p)) fs.mkdirSync(p, { recursive: true });
-        await openPathInExplorer(p);
-        break;
-      }
-
-      case 'openStorage': {
-        const p = fsUtils.getDefaultStoragePath();
-        if (!fs.existsSync(p)) fs.mkdirSync(p, { recursive: true });
-        await openPathInExplorer(p);
-        break;
-      }
-
-      case 'openConfigJson':
-      case 'openConfigFile': {
-        const cfgFile = activeEnvTarget === 'dsh'
-          ? dshAdapter.resolveDshStatePaths().globalFile
-          : fsUtils.getAntigravityConfigPath();
-        await openFileInDefaultApp(cfgFile);
-        break;
-      }
-
-      case 'openPluginsJson':
-      case 'openPluginsConfigFile': {
-        const root = message.workspaceRoot;
-        if (activeEnvTarget === 'dsh') {
-          await openFileInDefaultApp(root ? dshAdapter.getProjectManifestPath(root) : dshAdapter.resolveDshStatePaths().sourcesFile);
-          break;
-        }
-        if (root) {
-          await openFileInDefaultApp(fsUtils.getWorkspacePluginConfigPath(root));
-        } else {
-          await openFileInDefaultApp(fsUtils.getGlobalPluginsJsonPath());
-        }
-        break;
-      }
-
-      case 'openSkillsJson':
-      case 'openSkillsConfigFile': {
-        const root = message.workspaceRoot;
-        if (activeEnvTarget === 'dsh') {
-          await openFileInDefaultApp(root ? dshAdapter.getProjectManifestPath(root) : dshAdapter.resolveDshStatePaths().sourcesFile);
-          break;
-        }
-        if (root) {
-          await openFileInDefaultApp(fsUtils.getWorkspaceSkillConfigPath(root));
-        } else {
-          await openFileInDefaultApp(fsUtils.getGlobalSkillsJsonPath());
-        }
-        break;
-      }
-
-      case 'openProjectConfigFile': {
-        const root = message.workspaceRoot || workspaceRoots[0];
-        if (root) {
-          if (activeEnvTarget === 'dsh') {
-            await openFileInDefaultApp(dshAdapter.getProjectManifestPath(root));
-            break;
-          }
-          const cfg = message.type === 'skills'
-            ? fsUtils.getWorkspaceSkillConfigPath(root)
-            : fsUtils.getWorkspacePluginConfigPath(root);
-          await openFileInDefaultApp(cfg);
-        }
-        break;
-      }
-
-      case 'openAgentsFolder':
-      case 'openProjectAgentsFolder': {
-        const root = message.workspaceRoot || (workspaceRoots.length > 0 ? workspaceRoots[0] : null);
-        if (root) {
-          const p = path.join(root, '.agents');
-          if (!fs.existsSync(p)) fs.mkdirSync(p, { recursive: true });
-          await openPathInExplorer(p);
-        }
-        break;
-      }
-
-      case 'openExternalUrl': {
-        if (message.url) {
-          shell.openExternal(message.url);
-        }
-        break;
-      }
-
-      default:
-        break;
     }
   } catch (err) {
     fsUtils.logDebug(`IPC Handler error [${cmd}]: ${err.message}`);
@@ -1924,12 +1064,16 @@ ipcMain.on('to-backend', async (event, message) => {
       command: 'error',
       message: err.message
     });
+    try {
+      event.sender.send('from-backend', {
+        command: 'init',
+        ...collectAllData(workspaceRoots)
+      });
+    } catch (_) {}
   }
 });
 
 module.exports = {
   collectAllData,
-  getHtmlContent,
-  loadWorkspaceRoots,
-  saveWorkspaceRoots
+  getHtmlContent
 };
